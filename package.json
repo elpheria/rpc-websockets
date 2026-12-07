@@ -61,6 +61,7 @@
     "@typescript-eslint/parser": "^8.0.0",
     "async": "^3.2.3",
     "chai": "^6.0.0",
+    "esbuild": "^0.27.7",
     "esbuild-plugin-polyfill-node": "^0.3.0",
     "eslint": "^8.57.0",
     "istanbul": "^0.4.5",
