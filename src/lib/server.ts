@@ -111,6 +111,13 @@ export class Server extends EventEmitter
             if (u.query.socket_id) socket._id = u.query.socket_id as string
             else socket._id = randomUUID()
 
+            // refuse a socket identifier that is already in use in this namespace
+            if (this.namespaces[ns] && this.namespaces[ns].clients.has(socket._id))
+            {
+                socket.close(1008, "socket_id already in use")
+                return
+            }
+
             // unauthenticated by default
             socket["_authenticated"] = false
 
@@ -120,6 +127,7 @@ export class Server extends EventEmitter
             // cleanup after the socket gets disconnected
             socket.on("close", () =>
             {
+                if (this.namespaces[ns].clients.get(socket._id) !== socket) return
                 this.namespaces[ns].clients.delete(socket._id)
 
                 for (const event of Object.keys(this.namespaces[ns].events))

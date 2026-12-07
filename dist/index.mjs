@@ -365,9 +365,14 @@ var Server = class extends EventEmitter {
       const ns = u.pathname;
       if (u.query.socket_id) socket._id = u.query.socket_id;
       else socket._id = randomUUID();
+      if (this.namespaces[ns] && this.namespaces[ns].clients.has(socket._id)) {
+        socket.close(1008, "socket_id already in use");
+        return;
+      }
       socket["_authenticated"] = false;
       socket.on("error", (error) => this.emit("socket-error", socket, error));
       socket.on("close", () => {
+        if (this.namespaces[ns].clients.get(socket._id) !== socket) return;
         this.namespaces[ns].clients.delete(socket._id);
         for (const event of Object.keys(this.namespaces[ns].events)) {
           const index = this.namespaces[ns].events[event].sockets.indexOf(
