@@ -252,4 +252,5 @@ declare class Client extends CommonClient {
     constructor(address?: string, { autoconnect, reconnect, reconnect_interval, max_reconnects, ...rest_options }?: IWSClientAdditionalOptions & WebSocketBrowserOptions, generate_request_id?: (method: string, params: object | Array<any>) => number | string);
 }
 
-export { type BrowserWebSocketType, Client, CommonClient, type DataPack, DefaultDataPack, type ICommonWebSocket, type ICommonWebSocketFactory, type IQueue, type IWSClientAdditionalOptions, type IWSRequestParams, type NodeWebSocketType, type NodeWebSocketTypeOptions, WebSocket$1 as WebSocket, type WebSocketBrowserOptions };
+export { Client, CommonClient, DefaultDataPack, WebSocket$1 as WebSocket };
+export type { BrowserWebSocketType, DataPack, ICommonWebSocket, ICommonWebSocketFactory, IQueue, IWSClientAdditionalOptions, IWSRequestParams, NodeWebSocketType, NodeWebSocketTypeOptions, WebSocketBrowserOptions };
