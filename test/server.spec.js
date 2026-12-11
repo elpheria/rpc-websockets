@@ -7,6 +7,7 @@
 
 const should = require("chai").should()
 const expect = require("chai").expect
+const { once } = require("node:events")
 const WebSocket = require("ws")
 
 const WebSocketServer = require("../dist/index.cjs").Server
@@ -16,6 +17,72 @@ let rpc_id = 1
 
 describe("Server", function()
 {
+    it("should store registered events without inheriting object properties", async function()
+    {
+        const server = await getInstance()
+        try
+        {
+            server.event("newMail")
+
+            const events = server.namespaces["/"].events
+            expect(Object.getPrototypeOf(events)).to.equal(null)
+            expect(Object.keys(events)).to.deep.equal(["newMail"])
+        }
+        finally
+        {
+            await server.close()
+        }
+    })
+
+    it("should report a response encoding failure and continue serving requests", async function()
+    {
+        let failEncoding = true
+        const server = new WebSocketServer({ host: SERVER_HOST, port: SERVER_PORT }, {
+            decode: JSON.parse,
+            encode(response)
+            {
+                if (failEncoding && Object.hasOwn(response, "result"))
+                {
+                    failEncoding = false
+                    throw new Error("Response encoding failed")
+                }
+
+                return JSON.stringify(response)
+            },
+        })
+
+        let ws
+        try
+        {
+            await once(server, "listening")
+            server.register("status", () => "ready")
+            ws = await connect(server.wss.address().port, SERVER_HOST)
+
+            const firstResponse = once(ws, "message")
+            ws.send(JSON.stringify({ jsonrpc: "2.0", method: "status", id: 1 }))
+            const [firstMessage] = await firstResponse
+            expect(JSON.parse(firstMessage)).to.deep.equal({
+                jsonrpc: "2.0",
+                id: 1,
+                error: { code: -32603, message: "Internal error" },
+            })
+
+            const secondResponse = once(ws, "message")
+            ws.send(JSON.stringify({ jsonrpc: "2.0", method: "status", id: 2 }))
+            const [secondMessage] = await secondResponse
+            expect(JSON.parse(secondMessage)).to.deep.equal({
+                jsonrpc: "2.0",
+                id: 2,
+                result: "ready",
+            })
+        }
+        finally
+        {
+            if (ws) ws.close()
+            await server.close()
+        }
+    })
+
     it("should return a new instance", function(done)
     {
         getInstance().then((server) =>
@@ -944,6 +1011,31 @@ describe("Server", function()
 
         describe("# event", function()
         {
+            it("should validate subscription params before processing any event", async function()
+            {
+                const ws = await connect(port, host)
+                try
+                {
+                    const requests = ["rpc.on", "rpc.off"].flatMap(method =>
+                        [null, "", ["newMail", null]].map(params => ({ method, params }))
+                    ).map((request, id) => ({ ...request, jsonrpc: "2.0", id }))
+
+                    const response = once(ws, "message")
+                    ws.send(JSON.stringify(requests))
+                    const [message] = await response
+
+                    expect(JSON.parse(message)).to.deep.equal(requests.map(({ id }) => ({
+                        jsonrpc: "2.0",
+                        id,
+                        error: { code: -32602, message: "Invalid params" },
+                    })))
+                }
+                finally
+                {
+                    ws.close()
+                }
+            })
+
             it("should respond with -32000 if event name not provided", function(done)
             {
                 connect(port, host).then(function(ws)

@@ -510,66 +510,89 @@ export class Server extends EventEmitter
         {
             const msg_options: Parameters<NodeWebSocket["send"]>[1] = {}
 
-            if (data instanceof ArrayBuffer)
-            {
-                msg_options.binary = true
-
-                data = Buffer.from(data).toString()
-            }
-
-            if (socket.readyState !== 1) return // TODO: should have debug logs here
-
             let parsedData: any
 
             try
             {
-                parsedData = this.dataPack.decode(data as string)
-            }
-            catch (error)
-            {
-                return socket.send(
-                    this.dataPack.encode({
-                        jsonrpc: "2.0",
-                        error: createError(-32700, error.toString()),
-                        id: null,
-                    }),
-                    msg_options
-                )
-            }
+                if (data instanceof ArrayBuffer)
+                {
+                    msg_options.binary = true
 
-            if (Array.isArray(parsedData))
-            {
-                if (!parsedData.length)
+                    data = Buffer.from(data).toString()
+                }
+
+                if (socket.readyState !== 1) return // TODO: should have debug logs here
+
+                try
+                {
+                    parsedData = this.dataPack.decode(data as string)
+                }
+                catch (error)
+                {
                     return socket.send(
                         this.dataPack.encode({
                             jsonrpc: "2.0",
-                            error: createError(-32600, "Invalid array"),
+                            error: createError(-32700, error.toString()),
                             id: null,
                         }),
                         msg_options
                     )
-
-                const responses = []
-
-                for (const message of parsedData)
-                {
-                    const response = await this._runMethod(message, socket._id, ns)
-
-                    if (!response) continue
-
-                    responses.push(response)
                 }
 
-                if (!responses.length) return
+                if (Array.isArray(parsedData))
+                {
+                    if (!parsedData.length)
+                        return socket.send(
+                            this.dataPack.encode({
+                                jsonrpc: "2.0",
+                                error: createError(-32600, "Invalid array"),
+                                id: null,
+                            }),
+                            msg_options
+                        )
 
-                return socket.send(this.dataPack.encode(responses), msg_options)
+                    const responses = []
+
+                    for (const message of parsedData)
+                    {
+                        const response = await this._runMethod(message, socket._id, ns)
+
+                        if (!response) continue
+
+                        responses.push(response)
+                    }
+
+                    if (!responses.length) return
+
+                    return socket.send(this.dataPack.encode(responses), msg_options)
+                }
+
+                const response = await this._runMethod(parsedData, socket._id, ns)
+
+                if (!response) return
+
+                return socket.send(this.dataPack.encode(response), msg_options)
             }
+            catch
+            {
+                if (socket.readyState !== 1) return
 
-            const response = await this._runMethod(parsedData, socket._id, ns)
-
-            if (!response) return
-
-            return socket.send(this.dataPack.encode(response), msg_options)
+                try
+                {
+                    return socket.send(
+                        this.dataPack.encode({
+                            jsonrpc: "2.0",
+                            error: createError(-32603),
+                            id: parsedData?.id ?? null,
+                        }),
+                        msg_options
+                    )
+                }
+                catch
+                {
+                    socket.close()
+                }
+            }
         })
     }
 
@@ -611,7 +634,24 @@ export class Server extends EventEmitter
                 id: message.id || null,
             }
 
-        if (message.params && typeof message.params === "string")
+        if (message.method === "rpc.on" || message.method === "rpc.off")
+        {
+            if (message.params === undefined)
+                return {
+                    jsonrpc: "2.0",
+                    error: createError(-32000),
+                    id: message.id ?? null,
+                }
+
+            if (!Array.isArray(message.params) ||
+                message.params.some((name: unknown) => typeof name !== "string"))
+                return {
+                    jsonrpc: "2.0",
+                    error: createError(-32602),
+                    id: message.id ?? null,
+                }
+        }
+        else if (message.params && typeof message.params === "string")
             return {
                 jsonrpc: "2.0",
                 error: createError(-32600),
@@ -620,14 +660,7 @@ export class Server extends EventEmitter
 
         if (message.method === "rpc.on")
         {
-            if (!message.params)
-                return {
-                    jsonrpc: "2.0",
-                    error: createError(-32000),
-                    id: message.id || null,
-                }
-
-            const results: IRPCMethodParams = {}
+            const results: IRPCResult = Object.create(null)
 
             const event_names = Object.keys(this.namespaces[ns].events)
 
@@ -675,14 +708,7 @@ export class Server extends EventEmitter
         }
         else if (message.method === "rpc.off")
         {
-            if (!message.params)
-                return {
-                    jsonrpc: "2.0",
-                    error: createError(-32000),
-                    id: message.id || null,
-                }
-
-            const results: IRPCResult = {}
+            const results: IRPCResult = Object.create(null)
 
             for (const name of message.params)
             {
@@ -812,7 +838,7 @@ export class Server extends EventEmitter
                 },
             },
             clients: new Map(),
-            events: {},
+            events: Object.create(null),
         }
     }
 }

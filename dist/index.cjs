@@ -666,46 +666,62 @@ var Server = class extends eventemitter3.EventEmitter {
   _handleRPC(socket, ns = "/") {
     socket.on("message", async (data) => {
       const msg_options = {};
-      if (data instanceof ArrayBuffer) {
-        msg_options.binary = true;
-        data = Buffer.from(data).toString();
-      }
-      if (socket.readyState !== 1) return;
       let parsedData;
       try {
-        parsedData = this.dataPack.decode(data);
-      } catch (error) {
-        return socket.send(
-          this.dataPack.encode({
-            jsonrpc: "2.0",
-            error: createError(-32700, error.toString()),
-            id: null
-          }),
-          msg_options
-        );
-      }
-      if (Array.isArray(parsedData)) {
-        if (!parsedData.length)
+        if (data instanceof ArrayBuffer) {
+          msg_options.binary = true;
+          data = Buffer.from(data).toString();
+        }
+        if (socket.readyState !== 1) return;
+        try {
+          parsedData = this.dataPack.decode(data);
+        } catch (error) {
           return socket.send(
             this.dataPack.encode({
               jsonrpc: "2.0",
-              error: createError(-32600, "Invalid array"),
+              error: createError(-32700, error.toString()),
               id: null
             }),
             msg_options
           );
-        const responses = [];
-        for (const message of parsedData) {
-          const response2 = await this._runMethod(message, socket._id, ns);
-          if (!response2) continue;
-          responses.push(response2);
         }
-        if (!responses.length) return;
-        return socket.send(this.dataPack.encode(responses), msg_options);
+        if (Array.isArray(parsedData)) {
+          if (!parsedData.length)
+            return socket.send(
+              this.dataPack.encode({
+                jsonrpc: "2.0",
+                error: createError(-32600, "Invalid array"),
+                id: null
+              }),
+              msg_options
+            );
+          const responses = [];
+          for (const message of parsedData) {
+            const response2 = await this._runMethod(message, socket._id, ns);
+            if (!response2) continue;
+            responses.push(response2);
+          }
+          if (!responses.length) return;
+          return socket.send(this.dataPack.encode(responses), msg_options);
+        }
+        const response = await this._runMethod(parsedData, socket._id, ns);
+        if (!response) return;
+        return socket.send(this.dataPack.encode(response), msg_options);
+      } catch {
+        if (socket.readyState !== 1) return;
+        try {
+          return socket.send(
+            this.dataPack.encode({
+              jsonrpc: "2.0",
+              error: createError(-32603),
+              id: parsedData?.id ?? null
+            }),
+            msg_options
+          );
+        } catch {
+          socket.close();
+        }
       }
-      const response = await this._runMethod(parsedData, socket._id, ns);
-      if (!response) return;
-      return socket.send(this.dataPack.encode(response), msg_options);
     });
   }
   /**
@@ -741,20 +757,27 @@ var Server = class extends eventemitter3.EventEmitter {
         error: createError(-32600, "Invalid method name"),
         id: message.id || null
       };
-    if (message.params && typeof message.params === "string")
+    if (message.method === "rpc.on" || message.method === "rpc.off") {
+      if (message.params === void 0)
+        return {
+          jsonrpc: "2.0",
+          error: createError(-32e3),
+          id: message.id ?? null
+        };
+      if (!Array.isArray(message.params) || message.params.some((name) => typeof name !== "string"))
+        return {
+          jsonrpc: "2.0",
+          error: createError(-32602),
+          id: message.id ?? null
+        };
+    } else if (message.params && typeof message.params === "string")
       return {
         jsonrpc: "2.0",
         error: createError(-32600),
         id: message.id || null
       };
     if (message.method === "rpc.on") {
-      if (!message.params)
-        return {
-          jsonrpc: "2.0",
-          error: createError(-32e3),
-          id: message.id || null
-        };
-      const results = {};
+      const results = /* @__PURE__ */ Object.create(null);
       const event_names = Object.keys(this.namespaces[ns].events);
       for (const name of message.params) {
         const index = event_names.indexOf(name);
@@ -784,13 +807,7 @@ var Server = class extends eventemitter3.EventEmitter {
         id: message.id || null
       };
     } else if (message.method === "rpc.off") {
-      if (!message.params)
-        return {
-          jsonrpc: "2.0",
-          error: createError(-32e3),
-          id: message.id || null
-        };
-      const results = {};
+      const results = /* @__PURE__ */ Object.create(null);
       for (const name of message.params) {
         if (!this.namespaces[ns].events[name]) {
           results[name] = "provided event invalid";
@@ -885,7 +902,7 @@ var Server = class extends eventemitter3.EventEmitter {
         }
       },
       clients: /* @__PURE__ */ new Map(),
-      events: {}
+      events: /* @__PURE__ */ Object.create(null)
     };
   }
 };
