@@ -7,6 +7,7 @@
 const should = require("chai").should()
 const expect = require("chai").expect
 const WebSocketServer = require("../dist/index.cjs").Server
+const CommonClient = require("../dist/index.cjs").CommonClient
 
 const WebSocket = require("../dist/index.cjs").Client
 const SERVER_HOST = "localhost"
@@ -118,6 +119,34 @@ describe("Client", function()
 
     describe(".call", function()
     {
+        it("should resolve a reply received before the send callback", async function()
+        {
+            const listeners = {}
+            let completeSend
+            const socket = {
+                addEventListener(type, listener)
+                {
+                    listeners[type] = listener
+                },
+                send(data, options, callback)
+                {
+                    const { id } = JSON.parse(data)
+                    completeSend = callback
+                    listeners.message({
+                        data: JSON.stringify({ jsonrpc: "2.0", id, result: "ok" })
+                    })
+                }
+            }
+            const client = new CommonClient(() => socket, "ws://unused")
+            listeners.open()
+
+            const response = client.call("greet", [], 100)
+            completeSend()
+
+            expect(await response).to.equal("ok")
+            expect(Object.keys(client.queue)).to.be.empty
+        })
+
         it("should call an RPC method without parameters and receive a valid response", function(done)
         {
             const client = new WebSocket("ws://" + host + ":" + port)

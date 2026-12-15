@@ -170,21 +170,39 @@ export class CommonClient extends EventEmitter
                 id: rpc_id,
             }
 
-            this.socket.send(this.dataPack.encode(message), ws_opts, (error) =>
+            const encodedMessage = this.dataPack.encode(message)
+            const pending: IQueueElement = { promise: [resolve, reject] }
+            this.queue[rpc_id] = pending
+
+            if (timeout)
             {
-                if (error) return reject(error)
-
-                this.queue[rpc_id] = { promise: [resolve, reject] }
-
-                if (timeout)
+                pending.timeout = setTimeout(() =>
                 {
-                    this.queue[rpc_id].timeout = setTimeout(() =>
-                    {
-                        delete this.queue[rpc_id]
-                        reject(new Error("reply timeout"))
-                    }, timeout)
-                }
-            })
+                    delete this.queue[rpc_id]
+                    reject(new Error("reply timeout"))
+                }, timeout)
+            }
+
+            const rejectSend = (error: unknown) =>
+            {
+                if (this.queue[rpc_id] !== pending) return
+
+                clearTimeout(pending.timeout)
+                delete this.queue[rpc_id]
+                reject(error)
+            }
+
+            try
+            {
+                this.socket.send(encodedMessage, ws_opts, (error) =>
+                {
+                    if (error) rejectSend(error)
+                })
+            }
+            catch (error)
+            {
+                rejectSend(error)
+            }
         })
     }
 

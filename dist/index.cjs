@@ -123,16 +123,28 @@ var CommonClient = class extends eventemitter3.EventEmitter {
         params: params || void 0,
         id: rpc_id
       };
-      this.socket.send(this.dataPack.encode(message), ws_opts, (error) => {
-        if (error) return reject(error);
-        this.queue[rpc_id] = { promise: [resolve, reject] };
-        if (timeout) {
-          this.queue[rpc_id].timeout = setTimeout(() => {
-            delete this.queue[rpc_id];
-            reject(new Error("reply timeout"));
-          }, timeout);
-        }
-      });
+      const encodedMessage = this.dataPack.encode(message);
+      const pending = { promise: [resolve, reject] };
+      this.queue[rpc_id] = pending;
+      if (timeout) {
+        pending.timeout = setTimeout(() => {
+          delete this.queue[rpc_id];
+          reject(new Error("reply timeout"));
+        }, timeout);
+      }
+      const rejectSend = (error) => {
+        if (this.queue[rpc_id] !== pending) return;
+        clearTimeout(pending.timeout);
+        delete this.queue[rpc_id];
+        reject(error);
+      };
+      try {
+        this.socket.send(encodedMessage, ws_opts, (error) => {
+          if (error) rejectSend(error);
+        });
+      } catch (error) {
+        rejectSend(error);
+      }
     });
   }
   /**
