@@ -7,6 +7,7 @@
 const should = require("chai").should()
 const expect = require("chai").expect
 const { once } = require("node:events")
+const { setTimeout: delay } = require("node:timers/promises")
 const BrowserClient = require("../dist/index.browser.cjs").Client
 const WebSocketServer = require("../dist/index.cjs").Server
 const CommonClient = require("../dist/index.cjs").CommonClient
@@ -19,6 +20,49 @@ describe("Client dataPack", function()
 {
     for (const [platform, Client] of [["Node.js", WebSocket], ["browser", BrowserClient]])
     {
+        it(`should round-trip binary RPC frames in ${platform}`, async function()
+        {
+            const dataPack = {
+                encode: (value) => new TextEncoder().encode(JSON.stringify(value)).buffer,
+                decode: (value) =>
+                {
+                    expect(value).to.be.instanceOf(ArrayBuffer)
+                    return JSON.parse(new TextDecoder().decode(value))
+                }
+            }
+            const server = new WebSocketServer({ host: "127.0.0.1", port: SERVER_PORT }, dataPack)
+            const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window")
+            let client
+
+            try
+            {
+                await once(server, "listening")
+                server.of("/chat").register("echo", async (params, socketId) => [params, socketId])
+
+                if (platform === "browser")
+                    globalThis.window = { WebSocket: globalThis.WebSocket || require("ws") }
+
+                const address = `ws://127.0.0.1:${server.wss.address().port}/chat?socket_id=codec-test`
+                client = new Client(address, { reconnect: false }, undefined, dataPack)
+                await once(client, "open")
+
+                expect(await client.call("echo", ["こんにちは"], 500)).to.deep.equal([["こんにちは"], "codec-test"])
+
+                client.register("echo", (params) => params)
+                expect(await server.call("codec-test", "echo", ["こんにちは"], 500, "/chat"))
+                    .to.deep.equal(["こんにちは"])
+            }
+            finally
+            {
+                client?.close()
+                if (originalWindow)
+                    Object.defineProperty(globalThis, "window", originalWindow)
+                else
+                    delete globalThis.window
+                await server.close()
+            }
+        })
+
         it(`should use a custom text codec for a ${platform} RPC round trip`, async function()
         {
             const dataPack = {
@@ -54,6 +98,165 @@ describe("Client dataPack", function()
             }
         })
     }
+})
+
+describe("WebSocket integration", function()
+{
+    let server
+
+    beforeEach(async function()
+    {
+        server = new WebSocketServer({ host: "127.0.0.1", port: 0 })
+        await once(server, "listening")
+    })
+
+    afterEach(async function()
+    {
+        for (const socket of server.wss.clients) socket.terminate()
+        await server.close()
+    })
+
+    it("passes browser subprotocols through to the WebSocket handshake", async function()
+    {
+        const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window")
+        globalThis.window = { WebSocket: globalThis.WebSocket || require("ws") }
+        let client
+
+        try
+        {
+            const connected = once(server, "connection")
+            client = new BrowserClient(`ws://127.0.0.1:${server.wss.address().port}`, {
+                protocols: ["rpc-test", "fallback"],
+                reconnect: false
+            })
+            const [[socket, request]] = await Promise.all([connected, once(client, "open")])
+            expect(request.headers["sec-websocket-protocol"]).to.equal("rpc-test, fallback")
+            expect(socket.protocol).to.equal("rpc-test")
+        }
+        finally
+        {
+            client?.close()
+            if (originalWindow)
+                Object.defineProperty(globalThis, "window", originalWindow)
+            else
+                delete globalThis.window
+        }
+    })
+
+    it("reports when a Node.js server never completes the WebSocket handshake", async function()
+    {
+        // Attach a server that intentionally leaves the upgrade request unanswered.
+        const http = require("node:http").createServer()
+        let socket
+        http.on("upgrade", (_request, connection) => { socket = connection })
+        http.listen(0, "127.0.0.1")
+        await once(http, "listening")
+        const client = new WebSocket(`ws://127.0.0.1:${http.address().port}`, {
+            handshakeTimeout: 75,
+            reconnect: false
+        })
+
+        try
+        {
+            const [event] = await once(client, "error")
+            expect(event.message).to.match(/opening handshake has timed out/i)
+        }
+        finally
+        {
+            client.close()
+            socket?.destroy()
+            await new Promise((resolve) => http.close(resolve))
+        }
+    })
+
+    it("returns client RPC handler results to the server", async function()
+    {
+        const connected = once(server, "connection")
+        const client = new WebSocket(`ws://127.0.0.1:${server.wss.address().port}/chat`, {
+            reconnect: false
+        })
+        client.register("acknowledge", async ({ message }) =>
+        {
+            // A nested call confirms both peers can make concurrent requests.
+            return { received: await client.call("echo", [message], 500) }
+        })
+        client.register("fail", () => { throw new Error("local error details") })
+        client.register("stall", () => new Promise(() => {}))
+        server.of("/chat").register("echo", ([message]) => message)
+
+        try
+        {
+            await once(client, "open")
+            const [socket] = await connected
+            const call = (method, params, timeout = 500) => server.call(socket._id, method, params, timeout, "/chat")
+
+            expect(await call("acknowledge", { message: "hello" })).to.deep.equal({ received: "hello" })
+
+            for (const [method, code] of [["missing", -32601], ["fail", -32603]])
+            {
+                const error = await call(method).then(
+                    () => { throw new Error("expected client call to reject") },
+                    (reason) => reason
+                )
+                expect(error.code).to.equal(code)
+            }
+
+            const timeout = await call("stall", undefined, 30).catch((error) => error)
+            expect(timeout.message).to.equal("reply timeout")
+
+            const pending = call("stall").catch((error) => error)
+            client.close()
+            expect((await pending).message).to.equal("socket closed")
+        }
+        finally
+        {
+            client.close()
+        }
+    })
+
+    it("broadcasts an event without a delivery acknowledgement", async function()
+    {
+        server.event("delivery")
+        const client = new WebSocket(`ws://127.0.0.1:${server.wss.address().port}`, {
+            reconnect: false
+        })
+
+        try
+        {
+            await once(client, "open")
+            await client.subscribe("delivery")
+            const received = once(client, "delivery")
+            expect(server.emit("delivery", "message")).to.equal(true)
+            expect(await received).to.deep.equal(["message"])
+        }
+        finally
+        {
+            client.close()
+        }
+    })
+
+    it("looks up the method and method list in the namespace selected by the URL", async function()
+    {
+        server.register("/test", () => "root")
+        server.of("/chat").register("/test", () => "chat")
+        server.of("/chat").register("chatOnly", () => true)
+
+        const address = `ws://127.0.0.1:${server.wss.address().port}`
+        const clients = [new WebSocket(address), new WebSocket(`${address}/chat`)]
+
+        try
+        {
+            await Promise.all(clients.map((client) => once(client, "open")))
+            expect(await clients[0].call("/test", undefined, 500)).to.equal("root")
+            expect(await clients[1].call("/test", undefined, 500)).to.equal("chat")
+            expect(await clients[0].listMethods()).not.to.include("chatOnly")
+            expect(await clients[1].listMethods()).to.include("chatOnly")
+        }
+        finally
+        {
+            clients.forEach((client) => client.close())
+        }
+    })
 })
 
 describe("Client", function()
@@ -768,6 +971,57 @@ describe("Client", function()
 
     describe(".close", function()
     {
+        it("should not reconnect after closing during the initial handshake", async function()
+        {
+            const client = new WebSocket("ws://" + host + ":" + port, { reconnect_interval: 10 })
+            let opens = 0
+            client.on("open", () => opens++)
+            client.close()
+
+            try
+            {
+                await delay(50)
+                expect(opens).to.equal(0)
+                expect(client.getCurrentReconnects()).to.equal(0)
+                expect(client.isReconnecting()).to.equal(false)
+
+                const opened = once(client, "open")
+                client.connect()
+                await opened
+            }
+            finally
+            {
+                client.close()
+            }
+        })
+
+        it("should cancel a scheduled reconnect when closed", async function()
+        {
+            const client = new WebSocket(`ws://${host}:${port}/?socket_id=close-reconnect-test`, { reconnect_interval: 100 })
+            let opens = 0
+            client.on("open", () => opens++)
+
+            try
+            {
+                await once(client, "open")
+                const closed = once(client, "close")
+                const socket = server.of("/").connected()["close-reconnect-test"]
+                socket.terminate()
+                await closed
+
+                expect(client.isReconnecting()).to.equal(true)
+                client.close()
+                expect(client.isReconnecting()).to.equal(false)
+
+                await delay(150)
+                expect(opens).to.equal(1)
+            }
+            finally
+            {
+                client.close()
+            }
+        })
+
         it("should close a connection gracefully", function(done)
         {
             const client = new WebSocket("ws://" + host + ":" + port)

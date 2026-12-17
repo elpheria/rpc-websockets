@@ -15,7 +15,7 @@ import {
     ICommonWebSocketFactory,
 } from "./client/client.types.js"
 
-import { DataPack, DefaultDataPack } from "./utils.js"
+import { DataPack, DefaultDataPack, WebSocketData } from "./utils.js"
 
 interface IQueueElement {
   promise: [
@@ -34,6 +34,8 @@ export interface IWSRequestParams {
   [x: number]: any;
 }
 
+type ClientRPCHandler = (params: IWSRequestParams) => unknown | Promise<unknown>
+
 export class CommonClient extends EventEmitter
 {
     private address: string
@@ -44,6 +46,7 @@ export class CommonClient extends EventEmitter
     private ready: boolean
     private reconnect: boolean
     private reconnect_timer_id: NodeJS.Timeout
+    private closing = false
     private reconnect_interval: number
     private max_reconnects: number
     private rest_options: IWSClientAdditionalOptions &
@@ -55,7 +58,8 @@ export class CommonClient extends EventEmitter
   ) => number | string
     private socket: ICommonWebSocket
     private webSocketFactory: ICommonWebSocketFactory
-    private dataPack: DataPack<object, string>
+    private dataPack: DataPack<object, WebSocketData>
+    private rpcMethods = new Map<string, ClientRPCHandler>()
 
     /**
    * Instantiate a Client class.
@@ -81,7 +85,7 @@ export class CommonClient extends EventEmitter
       method: string,
       params: object | Array<any>
     ) => number | string,
-        dataPack?: DataPack<object, string>
+        dataPack?: DataPack<object, WebSocketData>
     )
     {
         super()
@@ -133,6 +137,74 @@ export class CommonClient extends EventEmitter
             max_reconnects: this.max_reconnects,
             ...this.rest_options,
         })
+    }
+
+    /** Registers a handler for requests from the server. */
+    register(method: string, handler: ClientRPCHandler)
+    {
+        this.rpcMethods.set(method, handler)
+    }
+
+    private async _replyToServer(
+        socket: ICommonWebSocket,
+        request: { id: string | number | null; method: string; params?: IWSRequestParams }
+    )
+    {
+        const { id, method, params } = request
+        const handler = this.rpcMethods.get(method)
+        let response: object
+
+        if (!handler)
+            response = { error: { code: -32601, message: "Method not found" } }
+        else
+        {
+            try
+            {
+                response = { result: (await handler(params)) ?? null }
+            }
+            catch
+            {
+                response = { error: { code: -32603, message: "Internal error" } }
+            }
+        }
+
+        if (socket !== this.socket || !this.ready || this.closing) return
+
+        const reportError = (error?: Error) =>
+        {
+            if (error) this.emit("error", error)
+        }
+
+        let encoded: WebSocketData
+        try
+        {
+            encoded = this.dataPack.encode({ jsonrpc: "2.0", id, ...response })
+        }
+        catch
+        {
+            try
+            {
+                encoded = this.dataPack.encode({
+                    jsonrpc: "2.0",
+                    id,
+                    error: { code: -32603, message: "Internal error" },
+                })
+            }
+            catch (error)
+            {
+                reportError(error)
+                return
+            }
+        }
+
+        try
+        {
+            socket.send(encoded, reportError)
+        }
+        catch (error)
+        {
+            reportError(error)
+        }
     }
 
     /**
@@ -308,7 +380,24 @@ export class CommonClient extends EventEmitter
    */
     close(code?: number, data?: string)
     {
-        if (this.socket) this.socket.close(code || 1000, data)
+        if (this.socket)
+        {
+            const wasClosing = this.closing
+            this.closing = true
+
+            try
+            {
+                this.socket.close(code || 1000, data)
+            }
+            catch (error)
+            {
+                this.closing = wasClosing
+                throw error
+            }
+        }
+
+        clearTimeout(this.reconnect_timer_id)
+        this.reconnect_timer_id = undefined
     }
 
     /**
@@ -320,6 +409,12 @@ export class CommonClient extends EventEmitter
     setAutoReconnect(reconnect: boolean)
     {
         this.reconnect = reconnect
+
+        if (!reconnect)
+        {
+            clearTimeout(this.reconnect_timer_id)
+            this.reconnect_timer_id = undefined
+        }
     }
 
     /**
@@ -381,7 +476,7 @@ export class CommonClient extends EventEmitter
    */
     willReconnect()
     {
-        return this.reconnect &&
+        return !this.closing && this.reconnect &&
             (this.max_reconnects === 0 || this.current_reconnects < this.max_reconnects)
     }
 
@@ -399,6 +494,8 @@ export class CommonClient extends EventEmitter
     )
     {
         clearTimeout(this.reconnect_timer_id)
+        this.reconnect_timer_id = undefined
+        this.closing = false
         this.socket = this.webSocketFactory(address, options)
 
         this.socket.addEventListener("open", () =>
@@ -410,9 +507,6 @@ export class CommonClient extends EventEmitter
 
         this.socket.addEventListener("message", ({ data: message }) =>
         {
-            if (message instanceof ArrayBuffer)
-                message = Buffer.from(message).toString()
-
             try
             {
                 message = this.dataPack.decode(message)
@@ -421,6 +515,13 @@ export class CommonClient extends EventEmitter
             {
                 return
             }
+
+            if (typeof message !== "object" || message === null) return
+
+            if (message.jsonrpc === "2.0" && typeof message.method === "string" &&
+                (typeof message.id === "string" || typeof message.id === "number" ||
+                    message.id === null))
+                return this._replyToServer(this.socket, message)
 
             // check if any listeners are attached and forward event
             if (message.notification && this.listeners(message.notification).length)
@@ -487,7 +588,9 @@ export class CommonClient extends EventEmitter
             this.ready = false
             this.socket = undefined
 
-            if (code === 1000) return
+            const closing = this.closing
+            this.closing = false
+            if (closing || code === 1000) return
 
             this.current_reconnects++
 

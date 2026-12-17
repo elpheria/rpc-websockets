@@ -3,7 +3,7 @@
 import { WebSocket, WebSocketBrowserOptions } from "./lib/client/websocket.browser.js"
 import { CommonClient } from "./lib/client.js"
 import { IWSClientAdditionalOptions } from "./lib/client/client.types.js"
-import type { DataPack } from "./lib/utils.js"
+import type { DataPack, WebSocketData } from "./lib/utils.js"
 
 export class Client extends CommonClient
 {
@@ -20,7 +20,7 @@ export class Client extends CommonClient
       method: string,
       params: object | Array<any>
     ) => number | string,
-        dataPack?: DataPack<object, string>
+        dataPack?: DataPack<object, WebSocketData>
     )
     {
         super(

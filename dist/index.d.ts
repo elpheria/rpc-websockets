@@ -23,9 +23,10 @@ interface DataPack<T, R extends string | ArrayBufferLike | Blob | ArrayBufferVie
     encode(value: T): R;
     decode(value: R): T;
 }
-declare class DefaultDataPack implements DataPack<Object, string> {
+type WebSocketData = string | ArrayBuffer;
+declare class DefaultDataPack implements DataPack<Object, WebSocketData> {
     encode(value: Object): string;
-    decode(value: string): Object;
+    decode(value: WebSocketData): Object;
 }
 
 /**
@@ -48,6 +49,7 @@ interface IWSRequestParams {
     [x: string]: any;
     [x: number]: any;
 }
+type ClientRPCHandler = (params: IWSRequestParams) => unknown | Promise<unknown>;
 declare class CommonClient extends EventEmitter {
     private address;
     private rpc_id;
@@ -57,6 +59,7 @@ declare class CommonClient extends EventEmitter {
     private ready;
     private reconnect;
     private reconnect_timer_id;
+    private closing;
     private reconnect_interval;
     private max_reconnects;
     private rest_options;
@@ -65,6 +68,7 @@ declare class CommonClient extends EventEmitter {
     private socket;
     private webSocketFactory;
     private dataPack;
+    private rpcMethods;
     /**
    * Instantiate a Client class.
    * @constructor
@@ -80,13 +84,16 @@ declare class CommonClient extends EventEmitter {
         reconnect?: boolean;
         reconnect_interval?: number;
         max_reconnects?: number;
-    }, generate_request_id?: (method: string, params: object | Array<any>) => number | string, dataPack?: DataPack<object, string>);
+    }, generate_request_id?: (method: string, params: object | Array<any>) => number | string, dataPack?: DataPack<object, WebSocketData>);
     /**
    * Connects to a defined server if not connected already.
    * @method
    * @return {Undefined}
    */
     connect(): void;
+    /** Registers a handler for requests from the server. */
+    register(method: string, handler: ClientRPCHandler): void;
+    private _replyToServer;
     /**
    * Calls a registered RPC method on server.
    * @method
@@ -234,9 +241,10 @@ interface IRPCError {
 interface IRPCMethodParams {
     [x: string]: any;
 }
+type RPCHandler = (params: IRPCMethodParams, socket_id: string) => unknown | Promise<unknown>;
 interface IRPCMethod {
     [x: string]: {
-        fn: (params: IRPCMethodParams, socket_id: string) => any;
+        fn: RPCHandler;
         protected: boolean;
     };
 }
@@ -247,6 +255,7 @@ interface IClientWebSocket extends NodeWebSocket {
 declare class Server extends EventEmitter {
     private namespaces;
     private dataPack;
+    private clientCalls;
     wss: InstanceType<typeof WebSocketServer>;
     /**
    * Instantiate a Server class.
@@ -255,7 +264,7 @@ declare class Server extends EventEmitter {
    * @param {DataPack} dataPack - data pack contains encoder and decoder
    * @return {Server} - returns a new Server instance
    */
-    constructor(options: NodeWebSocket.ServerOptions, dataPack?: DataPack<object, string>);
+    constructor(options: NodeWebSocket.ServerOptions, dataPack?: DataPack<object, WebSocketData>);
     /**
    * Registers an RPC method.
    * @method
@@ -265,7 +274,12 @@ declare class Server extends EventEmitter {
    * @throws {TypeError}
    * @return {Object} - returns an IMethod object
    */
-    register(name: string, fn: (params: IRPCMethodParams, socket_id: string) => void, ns?: string): IMethod;
+    register(name: string, fn: RPCHandler, ns?: string): IMethod;
+    /**
+     * Calls a registered method on a connected client and awaits its response.
+     */
+    call(socket_id: string, method: string, params?: IWSRequestParams, timeout?: number, ns?: string): Promise<unknown>;
+    private _handleClientResponse;
     /**
    * Sets an auth method.
    * @method
@@ -332,7 +346,7 @@ declare class Server extends EventEmitter {
    * @return {Object} - namespace object
    */
     of(name: string): {
-        register(fn_name: string, fn: (params: IRPCMethodParams) => void): IMethod;
+        register(fn_name: string, fn: RPCHandler): IMethod;
         event(ev_name: string): IEvent;
         readonly eventList: string[];
         /**
@@ -446,8 +460,8 @@ type WebSocketBrowserOptions = {
 };
 
 declare class Client extends CommonClient {
-    constructor(address?: string, { autoconnect, reconnect, reconnect_interval, max_reconnects, ...rest_options }?: IWSClientAdditionalOptions & NodeWebSocketTypeOptions, generate_request_id?: (method: string, params: object | Array<any>) => number | string, dataPack?: DataPack<object, string>);
+    constructor(address?: string, { autoconnect, reconnect, reconnect_interval, max_reconnects, ...rest_options }?: IWSClientAdditionalOptions & NodeWebSocketTypeOptions, generate_request_id?: (method: string, params: object | Array<any>) => number | string, dataPack?: DataPack<object, WebSocketData>);
 }
 
 export { Client, CommonClient, DefaultDataPack, Server, WebSocket$1 as WebSocket, createError };
-export type { BrowserWebSocketType, DataPack, ICommonWebSocket, ICommonWebSocketFactory, IQueue, IWSClientAdditionalOptions, IWSRequestParams, NodeWebSocketType, NodeWebSocketTypeOptions, WebSocketBrowserOptions };
+export type { BrowserWebSocketType, DataPack, ICommonWebSocket, ICommonWebSocketFactory, IQueue, IWSClientAdditionalOptions, IWSRequestParams, NodeWebSocketType, NodeWebSocketTypeOptions, WebSocketBrowserOptions, WebSocketData };

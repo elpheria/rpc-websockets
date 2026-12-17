@@ -2,7 +2,7 @@
 
 import { WebSocket } from "./lib/client/websocket.js"
 import { CommonClient } from "./lib/client.js"
-import type { DataPack } from "./lib/utils.js"
+import type { DataPack, WebSocketData } from "./lib/utils.js"
 import {
     NodeWebSocketTypeOptions,
     IWSClientAdditionalOptions,
@@ -24,7 +24,7 @@ export class Client extends CommonClient
       method: string,
       params: object | Array<any>
     ) => number | string,
-        dataPack?: DataPack<object, string>
+        dataPack?: DataPack<object, WebSocketData>
     )
     {
         super(

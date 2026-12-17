@@ -7,6 +7,7 @@ This is a JavaScript classes documentation which describes both client and serve
     * [Constructor](#new-websocketaddress-options---client)
     * [connect](#wsconnect)
     * [call](#wscallmethod-params-timeout-ws_options---promise)
+    * [register](#wsregistermethod-handler)
     * [login](#wsloginparams---promise)
     * [listMethods](#wslistmethods---promise)
     * [notify](#wsnotifymethod-params)
@@ -25,6 +26,7 @@ This is a JavaScript classes documentation which describes both client and serve
 * [Server](#server)
     * [Constructor](#new-websocketserveroptions---server)
     * [register](#serverregistermethod-handler-namespace---rpcmethod)
+    * [call](#servercallsocket_id-method-params-timeout-namespace---promise)
     * [setAuth](#serversetauthhandler-namespace)
     * [event](#servereventname-namespace)
     * [emit](#serveremitname-params)
@@ -91,9 +93,10 @@ Parameters:
   * `reconnect` {Boolean}: Whether client should reconnect automatically once the connection is down. Defaults to `true`.
   * `reconnect_interval` {Number}: Time between adjacent reconnects. Defaults to `1000`.
   * `max_reconnects` {Number}: Maximum number of times the client should try to reconnect. Defaults to `5`. `0` means unlimited.
+  * `handshakeTimeout` {Number}: Node.js WebSocket handshake timeout in milliseconds. Use it to bound the wait for a server that accepts the connection but never completes the WebSocket handshake.
   * When running in Node.js: Any other option allowed in <a href="https://github.com/websockets/ws/blob/master/doc/ws.md#new-websocketaddress-protocols-options" target="_blank">Node WebSocket</a>
 * `generate_request_id` {Function} Custom function to generate request id instead of simple increment by default. Passes `method` and `params` to parameters.
-* `dataPack` {DataPack<object, string>} Custom codec for text messages. Defaults to JSON. Pass `undefined` for `generate_request_id` to use the default request IDs with a custom codec.
+* `dataPack` {DataPack<object, string | ArrayBuffer>} Custom codec for WebSocket messages. Defaults to JSON. Pass `undefined` for `generate_request_id` to use the default request IDs with a custom codec.
 * `protocols` {string|string[]}: When running in a web browser, these protocols will be passed to the WebSocket constructor. See <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/WebSocket#protocols" target="_blank">mdn for details</a>
 
 ### ws.connect()
@@ -113,6 +116,10 @@ Parameters:
   * `binary` {Boolean}: Specifies whether data should be sent as a binary or not. Default is autodetected.
   * `mask` {Boolean} Specifies whether data should be masked or not. Defaults to true when websocket is not a server client.
   * `fin` {Boolean} Specifies whether data is the last fragment of a message or not. Defaults to true.
+
+### ws.register(method, handler)
+
+Registers a handler for requests made through `server.call()`. The handler receives the request parameters and can return a value or a promise. Returning `undefined` sends a JSON `null` result. If the handler throws or rejects, the server receives a JSON-RPC internal error.
 
 ### ws.login(params) -> Promise
 
@@ -149,7 +156,7 @@ Parameters:
 
 ### ws.close([code[, data]])
 
-Closes a WebSocket connection gracefully.
+Closes a WebSocket connection gracefully and cancels any pending reconnect. Call `connect()` to reopen it.
 
 Parameters:
 * `code` {Number}: Socket close code.
@@ -234,7 +241,9 @@ Parameters:
 * `options` {Object}: Server options that are also forwarded to `ws`.
   * `port` {Number}: Port number on which the server will listen for incoming requests.
   * `host` {String}: Address on which the server will listen for incoming requests.
-* `dataPack` {DataPack} data pack contains encoder and decoder.
+* `dataPack` {DataPack<object, string | ArrayBuffer>}: Custom codec for WebSocket messages. Defaults to JSON.
+
+Use matching codecs on the client and server. The codec receives the full RPC message, including its envelope. Returning a string from `encode` sends a text frame, and returning an ArrayBuffer sends a binary frame. The receiving codec gets a string for text frames and an ArrayBuffer for binary frames.
 
 Once the Server class is instantiated, you can use a `ws` library's instance via server.wss object.
 
@@ -244,8 +253,18 @@ Registers an RPC method and returns the RPCMethod object to manage method permis
 
 Parameters:
 * `method` {String}: RPC method name.
-* `handler` {Function}: RPC function that will be fired with a signature of `([params[, socket_id]])` once the method is called. Should not return `undefined` (see [ws.call](#wscallmethod-params-timeout-ws_options---promise)).
+* `handler` {Function}: RPC function that will be fired with a signature of `([params[, socket_id]])` once the method is called. Return the result directly or return a promise for the result. The result should be defined (see [ws.call](#wscallmethod-params-timeout-ws_options---promise)).
 * `namespace` {String}: Namespace identifier. Defaults to ```/```.
+
+### server.call(socket_id, method[, params[, timeout[, namespace]]]) -> Promise
+
+Calls a method registered on one connected client. The promise resolves with the handler's result and rejects on an RPC error, a reply timeout, or disconnection. To acknowledge delivery to a specific client, have its handler return a receipt after processing the request.
+
+* `socket_id` {String}: Connection identifier provided by the server's `connection` event or chosen in the client's URL query.
+* `method` {String}: Name passed to the client's `register()` method.
+* `params` {Object|Array}: Optional parameters passed to the client handler.
+* `timeout` {Number}: Reply timeout in milliseconds. Defaults to `10000`.
+* `namespace` {String}: URL pathname for the connection. Defaults to `/`.
 
 ### server.setAuth(handler[, namespace])
 
@@ -265,7 +284,7 @@ Parameters:
 
 ### server.emit(name[, ...params])
 
-Emits a created event to clients.
+Sends a registered event to subscribed clients. This method provides no acknowledgement of receipt.
 
 Parameters:
 * `name` {String}: Name of the event.
@@ -281,7 +300,7 @@ Parameters:
 ### server.of(name) -> Namespace
 
 Returns a Namespace object initialized by the provided pathname upon connecting (eg: ```/chat```).
-Defaults to ```/```.
+Defaults to ```/```. Clients connected to `ws://host/chat` look up methods registered in `/chat`. For example, register `greet` with `server.of("/chat").register("greet", handler)` and call it with `client.call("greet")`.
 
 Parameters:
 * `name` {String}: Namespace identifier.
@@ -290,7 +309,7 @@ More information on Namespaces below.
 
 ### server.createError(code, message[, data]) -> Object
 
-Creates a structured error that can be thrown in a .register callback.
+Creates a structured error that a registered handler can throw to return a specific code and message to the caller. A thrown JavaScript `Error` uses code `-32000`, with the error name as `message` and the error message as `data`. An unregistered method returns `-32601`.
 
 Parameters:
 * `code` {Number}: Indicates the error type that occurred.
@@ -385,7 +404,7 @@ Returns a hash of websocket objects connected to this namespace, identified by `
 
 ### namespace.emit(name[, ...params])
 
-Emits a created event to clients connected to this namespace.
+Sends a registered event to subscribed clients in this namespace. This method provides no acknowledgement of receipt.
 
 Parameters:
 * `name` {String}: Name of the event.

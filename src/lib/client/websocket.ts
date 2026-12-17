@@ -18,5 +18,7 @@ export function WebSocket(
     options: IWSClientAdditionalOptions & WebSocketImpl.ClientOptions
 )
 {
-    return new WebSocketImpl(address, options)
+    const socket = new WebSocketImpl(address, options)
+    socket.binaryType = "arraybuffer"
+    return socket
 }

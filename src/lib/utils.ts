@@ -8,15 +8,17 @@ export interface DataPack<
   decode(value: R): T;
 }
 
-export class DefaultDataPack implements DataPack<Object, string>
+export type WebSocketData = string | ArrayBuffer
+
+export class DefaultDataPack implements DataPack<Object, WebSocketData>
 {
     encode(value: Object): string
     {
         return JSON.stringify(value)
     }
 
-    decode(value: string): Object
+    decode(value: WebSocketData): Object
     {
-        return JSON.parse(value)
+        return JSON.parse(typeof value === "string" ? value : new TextDecoder().decode(value))
     }
 }

@@ -1,7 +1,6 @@
-import { Buffer } from 'buffer';
 import { EventEmitter } from 'eventemitter3';
 
-// node_modules/esbuild-plugin-polyfill-node/polyfills/buffer.js
+// src/lib/client/websocket.browser.ts
 var WebSocketBrowserImpl = class extends EventEmitter {
   socket;
   /** Instantiate a WebSocket class
@@ -13,6 +12,7 @@ var WebSocketBrowserImpl = class extends EventEmitter {
   constructor(address, options) {
     super();
     this.socket = new window.WebSocket(address, options.protocols);
+    this.socket.binaryType = "arraybuffer";
     this.socket.onopen = () => this.emit("open");
     this.socket.onmessage = (event) => this.emit("message", event.data);
     this.socket.onerror = (error) => this.emit("error", error);
@@ -62,7 +62,7 @@ var DefaultDataPack = class {
     return JSON.stringify(value);
   }
   decode(value) {
-    return JSON.parse(value);
+    return JSON.parse(typeof value === "string" ? value : new TextDecoder().decode(value));
   }
 };
 
@@ -76,6 +76,7 @@ var CommonClient = class extends EventEmitter {
   ready;
   reconnect;
   reconnect_timer_id;
+  closing = false;
   reconnect_interval;
   max_reconnects;
   rest_options;
@@ -84,6 +85,7 @@ var CommonClient = class extends EventEmitter {
   socket;
   webSocketFactory;
   dataPack;
+  rpcMethods = /* @__PURE__ */ new Map();
   /**
   * Instantiate a Client class.
   * @constructor
@@ -140,6 +142,48 @@ var CommonClient = class extends EventEmitter {
       max_reconnects: this.max_reconnects,
       ...this.rest_options
     });
+  }
+  /** Registers a handler for requests from the server. */
+  register(method, handler) {
+    this.rpcMethods.set(method, handler);
+  }
+  async _replyToServer(socket, request) {
+    const { id, method, params } = request;
+    const handler = this.rpcMethods.get(method);
+    let response;
+    if (!handler)
+      response = { error: { code: -32601, message: "Method not found" } };
+    else {
+      try {
+        response = { result: await handler(params) ?? null };
+      } catch {
+        response = { error: { code: -32603, message: "Internal error" } };
+      }
+    }
+    if (socket !== this.socket || !this.ready || this.closing) return;
+    const reportError = (error) => {
+      if (error) this.emit("error", error);
+    };
+    let encoded;
+    try {
+      encoded = this.dataPack.encode({ jsonrpc: "2.0", id, ...response });
+    } catch {
+      try {
+        encoded = this.dataPack.encode({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32603, message: "Internal error" }
+        });
+      } catch (error) {
+        reportError(error);
+        return;
+      }
+    }
+    try {
+      socket.send(encoded, reportError);
+    } catch (error) {
+      reportError(error);
+    }
   }
   /**
   * Calls a registered RPC method on server.
@@ -266,7 +310,18 @@ var CommonClient = class extends EventEmitter {
   * @return {Undefined}
   */
   close(code, data) {
-    if (this.socket) this.socket.close(code || 1e3, data);
+    if (this.socket) {
+      const wasClosing = this.closing;
+      this.closing = true;
+      try {
+        this.socket.close(code || 1e3, data);
+      } catch (error) {
+        this.closing = wasClosing;
+        throw error;
+      }
+    }
+    clearTimeout(this.reconnect_timer_id);
+    this.reconnect_timer_id = void 0;
   }
   /**
   * Enable / disable automatic reconnection.
@@ -276,6 +331,10 @@ var CommonClient = class extends EventEmitter {
   */
   setAutoReconnect(reconnect) {
     this.reconnect = reconnect;
+    if (!reconnect) {
+      clearTimeout(this.reconnect_timer_id);
+      this.reconnect_timer_id = void 0;
+    }
   }
   /**
   * Set the interval between reconnection attempts.
@@ -325,7 +384,7 @@ var CommonClient = class extends EventEmitter {
   * @return {Boolean} true if reconnection will be attempted
   */
   willReconnect() {
-    return this.reconnect && (this.max_reconnects === 0 || this.current_reconnects < this.max_reconnects);
+    return !this.closing && this.reconnect && (this.max_reconnects === 0 || this.current_reconnects < this.max_reconnects);
   }
   /**
   * Connection/Message handler.
@@ -337,6 +396,8 @@ var CommonClient = class extends EventEmitter {
   */
   _connect(address, options) {
     clearTimeout(this.reconnect_timer_id);
+    this.reconnect_timer_id = void 0;
+    this.closing = false;
     this.socket = this.webSocketFactory(address, options);
     this.socket.addEventListener("open", () => {
       this.ready = true;
@@ -344,13 +405,14 @@ var CommonClient = class extends EventEmitter {
       this.current_reconnects = 0;
     });
     this.socket.addEventListener("message", ({ data: message }) => {
-      if (message instanceof ArrayBuffer)
-        message = Buffer.from(message).toString();
       try {
         message = this.dataPack.decode(message);
       } catch (_error) {
         return;
       }
+      if (typeof message !== "object" || message === null) return;
+      if (message.jsonrpc === "2.0" && typeof message.method === "string" && (typeof message.id === "string" || typeof message.id === "number" || message.id === null))
+        return this._replyToServer(this.socket, message);
       if (message.notification && this.listeners(message.notification).length) {
         if (!Object.keys(message.params).length)
           return this.emit(message.notification);
@@ -389,7 +451,9 @@ var CommonClient = class extends EventEmitter {
         setTimeout(() => this.emit("close", code, reason), 0);
       this.ready = false;
       this.socket = void 0;
-      if (code === 1e3) return;
+      const closing = this.closing;
+      this.closing = false;
+      if (closing || code === 1e3) return;
       this.current_reconnects++;
       if (this.reconnect && (this.max_reconnects > this.current_reconnects || this.max_reconnects === 0))
         this.reconnect_timer_id = setTimeout(

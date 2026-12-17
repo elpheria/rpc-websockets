@@ -10,7 +10,8 @@ import { EventEmitter } from "eventemitter3"
 import url from "node:url"
 import NodeWebSocket, { WebSocketServer } from "ws"
 
-import { DataPack, DefaultDataPack } from "./utils.js"
+import type { IWSRequestParams } from "./client.js"
+import { DataPack, DefaultDataPack, WebSocketData } from "./utils.js"
 
 interface INamespaceEvent {
   [x: string]: {
@@ -39,9 +40,11 @@ interface IRPCMethodParams {
   [x: string]: any;
 }
 
+type RPCHandler = (params: IRPCMethodParams, socket_id: string) => unknown | Promise<unknown>
+
 interface IRPCMethod {
   [x: string]: {
-    fn: (params: IRPCMethodParams, socket_id: string) => any;
+    fn: RPCHandler;
     protected: boolean;
   };
 }
@@ -59,6 +62,11 @@ interface IClientWebSocket extends NodeWebSocket {
   _authenticated: boolean;
 }
 
+interface IPendingClientCall {
+    resolve: (value: unknown) => void;
+    reject: (reason: unknown) => void;
+}
+
 interface IRPCResult {
   [x: string]: string;
 }
@@ -66,7 +74,8 @@ interface IRPCResult {
 export class Server extends EventEmitter
 {
     private namespaces: INamespace
-    private dataPack: DataPack<any, string>
+    private dataPack: DataPack<object, WebSocketData>
+    private clientCalls = new WeakMap<IClientWebSocket, Map<string, IPendingClientCall>>()
     wss: InstanceType<typeof WebSocketServer>
 
     /**
@@ -78,7 +87,7 @@ export class Server extends EventEmitter
    */
     constructor(
         options: NodeWebSocket.ServerOptions,
-        dataPack?: DataPack<object, string>
+        dataPack?: DataPack<object, WebSocketData>
     )
     {
         super()
@@ -124,20 +133,24 @@ export class Server extends EventEmitter
             // propagate socket errors
             socket.on("error", (error) => this.emit("socket-error", socket, error))
 
+            const calls = new Map<string, IPendingClientCall>()
+            this.clientCalls.set(socket, calls)
+
             // cleanup after the socket gets disconnected
             socket.on("close", () =>
             {
-                if (this.namespaces[ns].clients.get(socket._id) !== socket) return
-                this.namespaces[ns].clients.delete(socket._id)
+                for (const pending of calls.values())
+                    pending.reject(new Error("socket closed"))
 
-                for (const event of Object.keys(this.namespaces[ns].events))
+                const namespace = this.namespaces[ns]
+                if (namespace?.clients.get(socket._id) !== socket) return
+                namespace.clients.delete(socket._id)
+
+                for (const event of Object.values(namespace.events))
                 {
-                    const index = this.namespaces[ns].events[event].sockets.indexOf(
-                        socket._id
-                    )
+                    const index = event.sockets.indexOf(socket._id)
 
-                    if (index >= 0)
-                        this.namespaces[ns].events[event].sockets.splice(index, 1)
+                    if (index >= 0) event.sockets.splice(index, 1)
                 }
 
                 this.emit("disconnection", socket)
@@ -149,8 +162,7 @@ export class Server extends EventEmitter
             this.namespaces[ns].clients.set(socket._id, socket)
 
             this.emit("connection", socket, request)
-
-            return this._handleRPC(socket, ns)
+            this._handleRPC(socket, ns)
         })
 
         this.wss.on("error", (error) => this.emit("error", error))
@@ -167,7 +179,7 @@ export class Server extends EventEmitter
    */
     register(
         name: string,
-        fn: (params: IRPCMethodParams, socket_id: string) => void,
+        fn: RPCHandler,
         ns = "/"
     )
     {
@@ -182,6 +194,80 @@ export class Server extends EventEmitter
             protected: () => this._makeProtectedMethod(name, ns),
             public: () => this._makePublicMethod(name, ns),
         } as IMethod
+    }
+
+    /**
+     * Calls a registered method on a connected client and awaits its response.
+     */
+    async call(
+        socket_id: string,
+        method: string,
+        params?: IWSRequestParams,
+        timeout = 10000,
+        ns = "/"
+    ): Promise<unknown>
+    {
+        const socket = this.namespaces[ns]?.clients?.get(socket_id)
+        if (!socket || socket.readyState !== NodeWebSocket.OPEN)
+            throw new Error("socket not ready")
+
+        const id = randomUUID()
+        const message = this.dataPack.encode({ jsonrpc: "2.0", id, method, params })
+        const calls = this.clientCalls.get(socket)
+
+        return new Promise((resolve, reject) =>
+        {
+            const timer = setTimeout(() => fail(new Error("reply timeout")), timeout)
+            const finish = () =>
+            {
+                clearTimeout(timer)
+                return calls.delete(id)
+            }
+            const fail = (error: unknown) =>
+            {
+                if (finish()) reject(error)
+            }
+
+            calls.set(id, {
+                resolve: (value) =>
+                {
+                    if (finish()) resolve(value)
+                },
+                reject: fail,
+            })
+
+            try
+            {
+                socket.send(message, (error) =>
+                {
+                    if (error) fail(error)
+                })
+            }
+            catch (error)
+            {
+                fail(error)
+            }
+        })
+    }
+
+    private _handleClientResponse(socket: IClientWebSocket, message: any)
+    {
+        if (!message || typeof message !== "object" || "method" in message) return false
+
+        const pending = this.clientCalls.get(socket).get(message.id)
+        const hasError = "error" in message
+        const hasResult = "result" in message
+        if (!pending)
+            return message.jsonrpc === "2.0" && "id" in message && (hasError || hasResult)
+
+        if (message.jsonrpc !== "2.0" || hasError === hasResult)
+            pending.reject(new Error("Client response malformed"))
+        else if (hasError)
+            pending.reject(message.error)
+        else
+            pending.resolve(message.result)
+
+        return true
     }
 
     /**
@@ -339,7 +425,7 @@ export class Server extends EventEmitter
             // self.register convenience method
             register(
                 fn_name: string,
-                fn: (params: IRPCMethodParams) => void
+                fn: RPCHandler
             ): IMethod
             {
                 if (arguments.length !== 2)
@@ -506,26 +592,22 @@ export class Server extends EventEmitter
    */
     private _handleRPC(socket: IClientWebSocket, ns = "/")
     {
-        socket.on("message", async (data: any) =>
+        socket.on("message", async (data: NodeWebSocket.RawData, isBinary: boolean) =>
         {
-            const msg_options: Parameters<NodeWebSocket["send"]>[1] = {}
-
             let parsedData: any
 
             try
             {
-                if (data instanceof ArrayBuffer)
-                {
-                    msg_options.binary = true
-
-                    data = Buffer.from(data).toString()
-                }
-
-                if (socket.readyState !== 1) return // TODO: should have debug logs here
+                if (socket.readyState !== NodeWebSocket.OPEN) return
 
                 try
                 {
-                    parsedData = this.dataPack.decode(data as string)
+                    const buffer = Array.isArray(data) ? Buffer.concat(data) : data
+                    const message = buffer instanceof ArrayBuffer
+                        ? (isBinary ? buffer : Buffer.from(buffer).toString())
+                        : (isBinary ? Uint8Array.from(buffer).buffer : buffer.toString())
+
+                    parsedData = this.dataPack.decode(message)
                 }
                 catch (error)
                 {
@@ -534,8 +616,7 @@ export class Server extends EventEmitter
                             jsonrpc: "2.0",
                             error: createError(-32700, error.toString()),
                             id: null,
-                        }),
-                        msg_options
+                        })
                     )
                 }
 
@@ -547,14 +628,15 @@ export class Server extends EventEmitter
                                 jsonrpc: "2.0",
                                 error: createError(-32600, "Invalid array"),
                                 id: null,
-                            }),
-                            msg_options
+                            })
                         )
 
                     const responses = []
 
                     for (const message of parsedData)
                     {
+                        if (this._handleClientResponse(socket, message)) continue
+
                         const response = await this._runMethod(message, socket._id, ns)
 
                         if (!response) continue
@@ -564,14 +646,16 @@ export class Server extends EventEmitter
 
                     if (!responses.length) return
 
-                    return socket.send(this.dataPack.encode(responses), msg_options)
+                    return socket.send(this.dataPack.encode(responses))
                 }
+
+                if (this._handleClientResponse(socket, parsedData)) return
 
                 const response = await this._runMethod(parsedData, socket._id, ns)
 
                 if (!response) return
 
-                return socket.send(this.dataPack.encode(response), msg_options)
+                return socket.send(this.dataPack.encode(response))
             }
             catch
             {
@@ -584,8 +668,7 @@ export class Server extends EventEmitter
                             jsonrpc: "2.0",
                             error: createError(-32603),
                             id: parsedData?.id ?? null,
-                        }),
-                        msg_options
+                        })
                     )
                 }
                 catch
