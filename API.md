@@ -80,7 +80,7 @@ var WebSocket = require('rpc-websockets').Client
 var ws = new WebSocket('ws://localhost:8080')
 ```
 
-### new WebSocket(address[, options]) -> Client
+### new WebSocket(address[, options[, generate_request_id[, dataPack]]]) -> Client
 
 Instantiate a WebSocket client.
 
@@ -93,7 +93,7 @@ Parameters:
   * `max_reconnects` {Number}: Maximum number of times the client should try to reconnect. Defaults to `5`. `0` means unlimited.
   * When running in Node.js: Any other option allowed in <a href="https://github.com/websockets/ws/blob/master/doc/ws.md#new-websocketaddress-protocols-options" target="_blank">Node WebSocket</a>
 * `generate_request_id` {Function} Custom function to generate request id instead of simple increment by default. Passes `method` and `params` to parameters.
-* `dataPack` {DataPack} data pack contains encoder and decoder.
+* `dataPack` {DataPack<object, string>} Custom codec for text messages. Defaults to JSON. Pass `undefined` for `generate_request_id` to use the default request IDs with a custom codec.
 * `protocols` {string|string[]}: When running in a web browser, these protocols will be passed to the WebSocket constructor. See <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/WebSocket#protocols" target="_blank">mdn for details</a>
 
 ### ws.connect()

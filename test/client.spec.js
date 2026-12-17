@@ -6,12 +6,55 @@
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const should = require("chai").should()
 const expect = require("chai").expect
+const { once } = require("node:events")
+const BrowserClient = require("../dist/index.browser.cjs").Client
 const WebSocketServer = require("../dist/index.cjs").Server
 const CommonClient = require("../dist/index.cjs").CommonClient
 
 const WebSocket = require("../dist/index.cjs").Client
 const SERVER_HOST = "localhost"
 const SERVER_PORT = 0 // random free port
+
+describe("Client dataPack", function()
+{
+    for (const [platform, Client] of [["Node.js", WebSocket], ["browser", BrowserClient]])
+    {
+        it(`should use a custom text codec for a ${platform} RPC round trip`, async function()
+        {
+            const dataPack = {
+                encode: (value) => JSON.stringify({ rpc: value }),
+                decode: (value) => JSON.parse(value).rpc
+            }
+            const server = new WebSocketServer({ host: "127.0.0.1", port: SERVER_PORT }, dataPack)
+            const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window")
+            let client
+
+            try
+            {
+                await once(server, "listening")
+                server.register("greet", () => "Hello")
+
+                if (platform === "browser")
+                    globalThis.window = { WebSocket: require("ws") }
+
+                const address = `ws://127.0.0.1:${server.wss.address().port}`
+                client = new Client(address, { reconnect: false }, undefined, dataPack)
+                await once(client, "open")
+
+                expect(await client.call("greet", [], 500)).to.equal("Hello")
+            }
+            finally
+            {
+                client?.close()
+                if (originalWindow)
+                    Object.defineProperty(globalThis, "window", originalWindow)
+                else
+                    delete globalThis.window
+                await server.close()
+            }
+        })
+    }
+})
 
 describe("Client", function()
 {

@@ -846,7 +846,6 @@ var Server = class extends EventEmitter {
         id: message.id || null
       };
     }
-    let response = null;
     if (this.namespaces[ns].rpc_methods[message.method].protected === true && this.namespaces[ns].clients.get(socket_id)["_authenticated"] === false) {
       return {
         jsonrpc: "2.0",
@@ -854,6 +853,7 @@ var Server = class extends EventEmitter {
         id: message.id || null
       };
     }
+    let response;
     try {
       response = await this.namespaces[ns].rpc_methods[message.method].fn(
         message.params,
@@ -939,7 +939,7 @@ var Client = class extends CommonClient {
     reconnect_interval = 1e3,
     max_reconnects = 5,
     ...rest_options
-  } = {}, generate_request_id) {
+  } = {}, generate_request_id, dataPack) {
     super(
       WebSocket,
       address,
@@ -950,7 +950,8 @@ var Client = class extends CommonClient {
         max_reconnects,
         ...rest_options
       },
-      generate_request_id
+      generate_request_id,
+      dataPack
     );
   }
 };

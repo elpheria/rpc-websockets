@@ -249,7 +249,7 @@ declare class CommonClient extends EventEmitter {
 }
 
 declare class Client extends CommonClient {
-    constructor(address?: string, { autoconnect, reconnect, reconnect_interval, max_reconnects, ...rest_options }?: IWSClientAdditionalOptions & WebSocketBrowserOptions, generate_request_id?: (method: string, params: object | Array<any>) => number | string);
+    constructor(address?: string, { autoconnect, reconnect, reconnect_interval, max_reconnects, ...rest_options }?: IWSClientAdditionalOptions & WebSocketBrowserOptions, generate_request_id?: (method: string, params: object | Array<any>) => number | string, dataPack?: DataPack<object, string>);
 }
 
 export { Client, CommonClient, DefaultDataPack, WebSocket$1 as WebSocket };

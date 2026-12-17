@@ -446,7 +446,7 @@ type WebSocketBrowserOptions = {
 };
 
 declare class Client extends CommonClient {
-    constructor(address?: string, { autoconnect, reconnect, reconnect_interval, max_reconnects, ...rest_options }?: IWSClientAdditionalOptions & NodeWebSocketTypeOptions, generate_request_id?: (method: string, params: object | Array<any>) => number | string);
+    constructor(address?: string, { autoconnect, reconnect, reconnect_interval, max_reconnects, ...rest_options }?: IWSClientAdditionalOptions & NodeWebSocketTypeOptions, generate_request_id?: (method: string, params: object | Array<any>) => number | string, dataPack?: DataPack<object, string>);
 }
 
 export { Client, CommonClient, DefaultDataPack, Server, WebSocket$1 as WebSocket, createError };

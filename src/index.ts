@@ -2,6 +2,7 @@
 
 import { WebSocket } from "./lib/client/websocket.js"
 import { CommonClient } from "./lib/client.js"
+import type { DataPack } from "./lib/utils.js"
 import {
     NodeWebSocketTypeOptions,
     IWSClientAdditionalOptions,
@@ -22,7 +23,8 @@ export class Client extends CommonClient
         generate_request_id?: (
       method: string,
       params: object | Array<any>
-    ) => number | string
+    ) => number | string,
+        dataPack?: DataPack<object, string>
     )
     {
         super(
@@ -35,7 +37,8 @@ export class Client extends CommonClient
           max_reconnects,
           ...rest_options,
       },
-      generate_request_id
+      generate_request_id,
+      dataPack
         )
     }
 }
