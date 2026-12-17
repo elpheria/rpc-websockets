@@ -5,6 +5,7 @@ const tsparser = require("@typescript-eslint/parser")
 const js = require("@eslint/js")
 
 module.exports = [
+    { ignores: ["dist/"] },
     js.configs.recommended,
     {
         files: ["src/**/*.ts"],

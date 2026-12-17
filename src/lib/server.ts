@@ -756,8 +756,6 @@ export class Server extends EventEmitter
             }
         }
 
-        let response = null
-
         // reject request if method is protected and if client is not authenticated
         if (
             this.namespaces[ns].rpc_methods[message.method].protected === true &&
@@ -771,6 +769,7 @@ export class Server extends EventEmitter
             }
         }
 
+        let response
         try
         {
             response = await this.namespaces[ns].rpc_methods[message.method].fn(
