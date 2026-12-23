@@ -573,6 +573,11 @@ export class Server extends EventEmitter
             try
             {
                 this.wss.close()
+
+                // ws doesn't close established connections on its own
+                for (const namespace of Object.values(this.namespaces))
+                    for (const socket of namespace.clients.values()) socket.close()
+
                 this.emit("close")
                 resolve()
             }
