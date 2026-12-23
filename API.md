@@ -105,7 +105,7 @@ Connects to a previously defined server if not connected already. Should only be
 
 ### ws.call(method[, params[, timeout[, ws_options]]]) -> Promise
 
-Calls a registered RPC method on server. Resolves once the response is ready. Throws if an RPC error was received. Throws if `method` resolves to `undefined` (JSON knows no `undefined` type, so the response will neither have `result` nor `error` properties which violates JSON-RPC 2.0).
+Calls a registered RPC method on server. Resolves once the response is ready. Throws if an RPC error was received or if the connection closes before the response arrives. Throws if `method` resolves to `undefined` (JSON knows no `undefined` type, so the response will neither have `result` nor `error` properties which violates JSON-RPC 2.0).
 
 Parameters:
 * `method` {String}: An RPC method name to run on server-side.
