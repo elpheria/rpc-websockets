@@ -790,6 +790,19 @@ describe("Client", function()
             })
         })
 
+        for (const [name, value, expected] of [
+            ["Date", new Date(0), "1970-01-01T00:00:00.000Z"],
+            ["toJSON to string", { toJSON: () => "abc123" }, "abc123"],
+            ["toJSON to object", { toJSON: () => ({ foo: "bar" }) }, { foo: "bar" }],
+        ])
+            it(`should receive an event with a single value (${name})`, async function()
+            {
+                const received = new Promise((resolve) =>
+                    client.once("newsUpdate", (...values) => resolve(values)))
+                server.emit("newsUpdate", value)
+                expect(await received).to.deep.equal([expected])
+            })
+
         it("should receive an event with a single object value", function(done)
         {
             server.emit("newsUpdate", { foo: "bar", boo: "baz" })
