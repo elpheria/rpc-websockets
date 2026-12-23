@@ -700,21 +700,21 @@ export class Server extends EventEmitter
             return {
                 jsonrpc: "2.0",
                 error: createError(-32600, "Invalid JSON RPC version"),
-                id: message.id || null,
+                id: message.id ?? null,
             }
 
         if (!message.method)
             return {
                 jsonrpc: "2.0",
                 error: createError(-32602, "Method not specified"),
-                id: message.id || null,
+                id: message.id ?? null,
             }
 
         if (typeof message.method !== "string")
             return {
                 jsonrpc: "2.0",
                 error: createError(-32600, "Invalid method name"),
-                id: message.id || null,
+                id: message.id ?? null,
             }
 
         if (message.method === "rpc.on" || message.method === "rpc.off")
@@ -738,7 +738,7 @@ export class Server extends EventEmitter
             return {
                 jsonrpc: "2.0",
                 error: createError(-32600),
-                id: message.id || null,
+                id: message.id ?? null,
             }
 
         if (message.method === "rpc.on")
@@ -767,7 +767,7 @@ export class Server extends EventEmitter
                     return {
                         jsonrpc: "2.0",
                         error: createError(-32606),
-                        id: message.id || null,
+                        id: message.id ?? null,
                     }
                 }
 
@@ -786,7 +786,7 @@ export class Server extends EventEmitter
             return {
                 jsonrpc: "2.0",
                 result: results,
-                id: message.id || null,
+                id: message.id ?? null,
             }
         }
         else if (message.method === "rpc.off")
@@ -817,7 +817,7 @@ export class Server extends EventEmitter
             return {
                 jsonrpc: "2.0",
                 result: results,
-                id: message.id || null,
+                id: message.id ?? null,
             }
         }
         else if (message.method === "rpc.login")
@@ -826,7 +826,7 @@ export class Server extends EventEmitter
                 return {
                     jsonrpc: "2.0",
                     error: createError(-32604),
-                    id: message.id || null,
+                    id: message.id ?? null,
                 }
         }
 
@@ -835,7 +835,7 @@ export class Server extends EventEmitter
             return {
                 jsonrpc: "2.0",
                 error: createError(-32601),
-                id: message.id || null,
+                id: message.id ?? null,
             }
         }
 
@@ -848,7 +848,7 @@ export class Server extends EventEmitter
             return {
                 jsonrpc: "2.0",
                 error: createError(-32605),
-                id: message.id || null,
+                id: message.id ?? null,
             }
         }
 
@@ -862,7 +862,7 @@ export class Server extends EventEmitter
         }
         catch (error)
         {
-            if (!message.id) return
+            if (message.id === undefined || message.id === null) return
 
             if (error instanceof Error)
                 return {
@@ -883,7 +883,7 @@ export class Server extends EventEmitter
         }
 
         // client sent a notification, so we won't need a reply
-        if (!message.id) return
+        if (message.id === undefined || message.id === null) return
 
         // if login middleware returned true, set connection as authenticated
         if (message.method === "rpc.login" && response === true)
