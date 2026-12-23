@@ -17,6 +17,7 @@ interface INamespaceEvent {
   [x: string]: {
     sockets: Array<string>;
     protected: boolean;
+    forward: (...params: Array<any>) => void;
   };
 }
 
@@ -347,6 +348,9 @@ export class Server extends EventEmitter
 
         if (namespace)
         {
+            for (const [name, event] of Object.entries(namespace.events))
+                this.off(name, event.forward)
+
             delete namespace.rpc_methods
             delete namespace.events
 
@@ -375,13 +379,8 @@ export class Server extends EventEmitter
                 throw new Error(`Already registered event ${ns}${name}`)
         }
 
-        this.namespaces[ns].events[name] = {
-            sockets: [],
-            protected: false,
-        }
-
         // forward emitted event to subscribers
-        this.on(name, (...params) =>
+        const forward = (...params: Array<any>) =>
         {
             // flatten an object if no spreading is wanted
             if (params.length === 1 && params[0] instanceof Object)
@@ -400,7 +399,15 @@ export class Server extends EventEmitter
                     })
                 )
             }
-        })
+        }
+
+        this.namespaces[ns].events[name] = {
+            sockets: [],
+            protected: false,
+            forward,
+        }
+
+        this.on(name, forward)
 
         return {
             protected: () => this._makeProtectedEvent(name, ns),

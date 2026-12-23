@@ -357,6 +357,44 @@ describe("Server", function()
         })
     })
 
+    it("should not forward events of a closed namespace", async function()
+    {
+        const server = await getInstance()
+        let ws
+        try
+        {
+            server.event("news", "/chat")
+            server.closeNamespace("/chat")
+            expect(server.emit("news")).to.equal(false)
+
+            // a recreated namespace must forward each event once
+            server.event("news", "/chat")
+            server.register("ping", () => "pong", "/chat")
+            ws = await connect(server.wss.address().port, null, "/chat")
+            const messages = []
+            ws.on("message", (message) => messages.push(JSON.parse(message)))
+
+            const send = async (id, method, params) =>
+            {
+                const response = once(ws, "message")
+                ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }))
+                await response
+            }
+            await send(1, "rpc.on", ["news"])
+            server.emit("news", "fox")
+            await once(ws, "message")
+            await send(2, "ping")
+
+            expect(messages.filter((message) => message.notification))
+                .to.deep.equal([{ notification: "news", params: ["fox"] }])
+        }
+        finally
+        {
+            if (ws) ws.close()
+            await server.close()
+        }
+    })
+
     it(".createError", function()
     {
         let exception = false
