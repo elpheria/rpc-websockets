@@ -142,15 +142,18 @@ export class Server extends EventEmitter
                 for (const pending of calls.values())
                     pending.reject(new Error("socket closed"))
 
+                // the namespace is gone if it was closed by closeNamespace()
                 const namespace = this.namespaces[ns]
-                if (namespace?.clients.get(socket._id) !== socket) return
-                namespace.clients.delete(socket._id)
-
-                for (const event of Object.values(namespace.events))
+                if (namespace?.clients.get(socket._id) === socket)
                 {
-                    const index = event.sockets.indexOf(socket._id)
+                    namespace.clients.delete(socket._id)
 
-                    if (index >= 0) event.sockets.splice(index, 1)
+                    for (const event of Object.values(namespace.events))
+                    {
+                        const index = event.sockets.indexOf(socket._id)
+
+                        if (index >= 0) event.sockets.splice(index, 1)
+                    }
                 }
 
                 this.emit("disconnection", socket)
