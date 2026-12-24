@@ -340,13 +340,16 @@ export class CommonClient extends EventEmitter
    */
     async subscribe(event: string | Array<string>)
     {
-        if (typeof event === "string") event = [event]
+        const result = await this.call(
+            "rpc.on",
+            typeof event === "string" ? [event] : event
+        )
 
-        const result = await this.call("rpc.on", event)
+        const status = typeof event === "string" ? (result as IWSRequestParams)[event] : "ok"
 
-        if (typeof event === "string" && result[event] !== "ok")
+        if (status !== "ok")
             throw new Error(
-                "Failed subscribing to an event '" + event + "' with: " + result[event]
+                "Failed subscribing to an event '" + event + "' with: " + status
             )
 
         return result
@@ -361,12 +364,17 @@ export class CommonClient extends EventEmitter
    */
     async unsubscribe(event: string | Array<string>)
     {
-        if (typeof event === "string") event = [event]
+        const result = await this.call(
+            "rpc.off",
+            typeof event === "string" ? [event] : event
+        )
 
-        const result = await this.call("rpc.off", event)
+        const status = typeof event === "string" ? (result as IWSRequestParams)[event] : "ok"
 
-        if (typeof event === "string" && result[event] !== "ok")
-            throw new Error("Failed unsubscribing from an event with: " + result)
+        if (status !== "ok")
+            throw new Error(
+                "Failed unsubscribing from an event '" + event + "' with: " + status
+            )
 
         return result
     }

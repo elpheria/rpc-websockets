@@ -922,6 +922,21 @@ describe("Client", function()
             })
         })
 
+        it("should reject if a single event can't be subscribed to", async function()
+        {
+            const error = await client.subscribe("missing").then(() => null, (e) => e)
+
+            expect(error).to.be.an.instanceOf(Error)
+            expect(error.message).to.equal(
+                "Failed subscribing to an event 'missing' with: provided event invalid")
+        })
+
+        it("should return status data if multiple events are provided", async function()
+        {
+            expect(await client.subscribe(["missing"]))
+                .to.deep.equal({ missing: "provided event invalid" })
+        })
+
         it("should throw Error if event is not registered", function()
         {
             client.subscribe("inexistent").catch(function(error)
@@ -1017,6 +1032,15 @@ describe("Client", function()
             {
                 done(error)
             })
+        })
+
+        it("should reject if a single event can't be unsubscribed from", async function()
+        {
+            const error = await client.unsubscribe("missing").then(() => null, (e) => e)
+
+            expect(error).to.be.an.instanceOf(Error)
+            expect(error.message).to.equal(
+                "Failed unsubscribing from an event 'missing' with: provided event invalid")
         })
 
         it("should unsubscribe from multiple events", function(done)
