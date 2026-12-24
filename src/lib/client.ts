@@ -92,7 +92,7 @@ export class CommonClient extends EventEmitter
 
         this.webSocketFactory = webSocketFactory
 
-        this.queue = {}
+        this.queue = Object.create(null)
         this.rpc_id = 0
 
         this.address = address
@@ -510,71 +510,89 @@ export class CommonClient extends EventEmitter
             try
             {
                 message = this.dataPack.decode(message)
-            }
-            catch (_error)
-            {
-                return
-            }
 
-            if (typeof message !== "object" || message === null) return
+                if (typeof message !== "object" || message === null ||
+                    Array.isArray(message))
+                    return
 
-            if (message.jsonrpc === "2.0" && typeof message.method === "string" &&
-                (typeof message.id === "string" || typeof message.id === "number" ||
-                    message.id === null))
-                return this._replyToServer(this.socket, message)
+                if (message.jsonrpc === "2.0" && typeof message.method === "string" &&
+                    (typeof message.id === "string" || typeof message.id === "number" ||
+                        message.id === null))
+                    return this._replyToServer(this.socket, message)
 
-            // check if any listeners are attached and forward event
-            if (message.notification && this.listeners(message.notification).length)
-            {
-                if (!Object.keys(message.params).length)
-                    return this.emit(message.notification)
-
-                const args = [message.notification]
-
-                if (message.params.constructor === Object) args.push(message.params)
-                // using for-loop instead of unshift/spread because performance is better
-                else
-                    for (let i = 0; i < message.params.length; i++)
-                        args.push(message.params[i])
-
-                // run as microtask so that pending queue messages are resolved first
-                return Promise.resolve().then(() =>
+                // check if any listeners are attached and forward event
+                if (typeof message.notification === "string" && message.notification &&
+                    this.listeners(message.notification).length)
                 {
-                    this.emit.apply(this, args)
-                })
-            }
+                    const params = typeof message.params === "object" && message.params !== null
+                        ? message.params
+                        : []
 
-            if (!this.queue[message.id])
-            {
-                // general JSON RPC 2.0 events
-                if (message.method)
-                {
+                    if (!Object.keys(params).length)
+                        return this.emit(message.notification)
+
+                    const args = [message.notification]
+
+                    if (Array.isArray(params))
+                        // using for-loop instead of unshift/spread because performance is better
+                        for (let i = 0; i < params.length; i++)
+                            args.push(params[i])
+                    else
+                        args.push(params)
+
                     // run as microtask so that pending queue messages are resolved first
                     return Promise.resolve().then(() =>
                     {
-                        this.emit(message.method, message?.params)
+                        this.emit.apply(this, args)
                     })
                 }
 
+                const pending = this.queue[message.id]
+
+                if (!pending)
+                {
+                    // general JSON RPC 2.0 events
+                    if (message.method)
+                    {
+                        // run as microtask so that pending queue messages are resolved first
+                        return Promise.resolve().then(() =>
+                        {
+                            this.emit(message.method, message?.params)
+                        })
+                    }
+
+                    return
+                }
+
+                // reject early since server's response is invalid
+                if (("error" in message) === ("result" in message))
+                {
+                    if (pending.timeout)
+                        clearTimeout(pending.timeout)
+
+                    pending.promise[1](
+                        new Error(
+                            "Server response malformed. Response must include either \"result\"" +
+                  " or \"error\", but not both."
+                        )
+                    )
+
+                    delete this.queue[message.id]
+                    return
+                }
+
+                if (pending.timeout)
+                    clearTimeout(pending.timeout)
+
+                if (message.error) pending.promise[1](message.error)
+                else pending.promise[0](message.result)
+
+                delete this.queue[message.id]
+            }
+            catch
+            {
                 return
             }
-
-            // reject early since server's response is invalid
-            if ("error" in message === "result" in message)
-                this.queue[message.id].promise[1](
-                    new Error(
-                        "Server response malformed. Response must include either \"result\"" +
-              " or \"error\", but not both."
-                    )
-                )
-
-            if (this.queue[message.id].timeout)
-                clearTimeout(this.queue[message.id].timeout)
-
-            if (message.error) this.queue[message.id].promise[1](message.error)
-            else this.queue[message.id].promise[0](message.result)
-
-            delete this.queue[message.id]
         })
 
         this.socket.addEventListener("error", (error) => this.emit("error", error))

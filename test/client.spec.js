@@ -259,6 +259,145 @@ describe("WebSocket integration", function()
     })
 })
 
+describe("Client malformed server messages", function()
+{
+    function createClient(generate_request_id)
+    {
+        const listeners = {}
+        let sent
+        const socket = {
+            addEventListener(type, listener)
+            {
+                listeners[type] = listener
+            },
+            send(data)
+            {
+                sent = data
+            },
+            close() {},
+        }
+        const client = new CommonClient(() => socket, "ws://unused", {}, generate_request_id)
+        listeners.open()
+
+        return {
+            client,
+            receive(data)
+            {
+                listeners.message({ data: typeof data === "string" ? data : JSON.stringify(data) })
+            },
+            request()
+            {
+                return JSON.parse(sent)
+            },
+        }
+    }
+
+    it("ignores responses with inherited Object property ids and resolves the real response", async function()
+    {
+        for (const id of ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"])
+        {
+            const { client, receive, request } = createClient()
+            const pending = client.call("ping", [], 500)
+
+            receive({ jsonrpc: "2.0", result: "bogus", id })
+            receive({ jsonrpc: "2.0", result: "pong", id: request().id })
+
+            expect(await pending).to.equal("pong")
+            expect(Object.keys(client.queue)).to.be.empty
+            client.close()
+        }
+    })
+
+    it("resolves calls whose generated id is an inherited property name", async function()
+    {
+        for (const id of ["constructor", "__proto__"])
+        {
+            const { client, receive } = createClient(() => id)
+            const pending = client.call("ping", [], 500)
+
+            receive({ jsonrpc: "2.0", result: "pong", id })
+
+            expect(await pending).to.equal("pong")
+            expect(Object.keys(client.queue)).to.be.empty
+            client.close()
+        }
+    })
+
+    it("ignores non-object and undecodable messages and resolves the real response", async function()
+    {
+        const { client, receive, request } = createClient()
+        const pending = client.call("ping", [], 500)
+
+        for (const raw of ["null", "42", '"hello"', "true", "[]", "not-json{"])
+            receive(raw)
+
+        receive({ jsonrpc: "2.0", result: "pong", id: request().id })
+
+        expect(await pending).to.equal("pong")
+        expect(Object.keys(client.queue)).to.be.empty
+        client.close()
+    })
+
+    it("ignores responses with an unknown id and resolves the real response", async function()
+    {
+        const { client, receive, request } = createClient()
+        const pending = client.call("ping", [], 500)
+
+        receive({ jsonrpc: "2.0", result: "bogus", id: "unknown-123" })
+        receive({ jsonrpc: "2.0", result: "pong", id: request().id })
+
+        expect(await pending).to.equal("pong")
+        expect(Object.keys(client.queue)).to.be.empty
+        client.close()
+    })
+
+    it("emits notifications without params with no arguments", function()
+    {
+        const { client, receive } = createClient()
+        const received = []
+        client.on("ev", (...args) => received.push(args))
+
+        receive({ notification: "ev" })
+        receive({ notification: "ev", params: null })
+        receive({ notification: "ev", params: 42 })
+        receive({ notification: "unlistened" })
+
+        expect(received).to.deep.equal([[], [], []])
+        client.close()
+    })
+
+    it("still forwards notification params as arguments", async function()
+    {
+        const { client, receive } = createClient()
+        const received = []
+        client.on("ev", (...args) => received.push(args))
+
+        receive({ notification: "ev", params: ["a", "b"] })
+        receive({ notification: "ev", params: { foo: "bar" } })
+        await delay(0)
+
+        expect(received).to.deep.equal([["a", "b"], [{ foo: "bar" }]])
+        client.close()
+    })
+
+    it("rejects responses with both or neither of result and error", async function()
+    {
+        for (const response of [{ error: { code: 1 }, result: "x" }, {}])
+        {
+            const { client, receive, request } = createClient()
+            const pending = client.call("ping", [], 500)
+            const outcome = pending.catch((error) => error)
+
+            receive({ jsonrpc: "2.0", id: request().id, ...response })
+
+            expect(await outcome).to.be.instanceOf(Error)
+            expect((await outcome).message).to.match(/malformed/)
+            expect(Object.keys(client.queue)).to.be.empty
+            client.close()
+        }
+    })
+})
+
 describe("Client", function()
 {
     let server = null, host = null, port = null

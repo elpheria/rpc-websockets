@@ -107,7 +107,7 @@ var CommonClient = class extends eventemitter3.EventEmitter {
   } = {}, generate_request_id, dataPack) {
     super();
     this.webSocketFactory = webSocketFactory;
-    this.queue = {};
+    this.queue = /* @__PURE__ */ Object.create(null);
     this.rpc_id = 0;
     this.address = address;
     this.autoconnect = autoconnect;
@@ -409,43 +409,52 @@ var CommonClient = class extends eventemitter3.EventEmitter {
     this.socket.addEventListener("message", ({ data: message }) => {
       try {
         message = this.dataPack.decode(message);
-      } catch (_error) {
-        return;
-      }
-      if (typeof message !== "object" || message === null) return;
-      if (message.jsonrpc === "2.0" && typeof message.method === "string" && (typeof message.id === "string" || typeof message.id === "number" || message.id === null))
-        return this._replyToServer(this.socket, message);
-      if (message.notification && this.listeners(message.notification).length) {
-        if (!Object.keys(message.params).length)
-          return this.emit(message.notification);
-        const args = [message.notification];
-        if (message.params.constructor === Object) args.push(message.params);
-        else
-          for (let i = 0; i < message.params.length; i++)
-            args.push(message.params[i]);
-        return Promise.resolve().then(() => {
-          this.emit.apply(this, args);
-        });
-      }
-      if (!this.queue[message.id]) {
-        if (message.method) {
+        if (typeof message !== "object" || message === null || Array.isArray(message))
+          return;
+        if (message.jsonrpc === "2.0" && typeof message.method === "string" && (typeof message.id === "string" || typeof message.id === "number" || message.id === null))
+          return this._replyToServer(this.socket, message);
+        if (typeof message.notification === "string" && message.notification && this.listeners(message.notification).length) {
+          const params = typeof message.params === "object" && message.params !== null ? message.params : [];
+          if (!Object.keys(params).length)
+            return this.emit(message.notification);
+          const args = [message.notification];
+          if (Array.isArray(params))
+            for (let i = 0; i < params.length; i++)
+              args.push(params[i]);
+          else
+            args.push(params);
           return Promise.resolve().then(() => {
-            this.emit(message.method, message?.params);
+            this.emit.apply(this, args);
           });
         }
+        const pending = this.queue[message.id];
+        if (!pending) {
+          if (message.method) {
+            return Promise.resolve().then(() => {
+              this.emit(message.method, message?.params);
+            });
+          }
+          return;
+        }
+        if ("error" in message === "result" in message) {
+          if (pending.timeout)
+            clearTimeout(pending.timeout);
+          pending.promise[1](
+            new Error(
+              'Server response malformed. Response must include either "result" or "error", but not both.'
+            )
+          );
+          delete this.queue[message.id];
+          return;
+        }
+        if (pending.timeout)
+          clearTimeout(pending.timeout);
+        if (message.error) pending.promise[1](message.error);
+        else pending.promise[0](message.result);
+        delete this.queue[message.id];
+      } catch {
         return;
       }
-      if ("error" in message === "result" in message)
-        this.queue[message.id].promise[1](
-          new Error(
-            'Server response malformed. Response must include either "result" or "error", but not both.'
-          )
-        );
-      if (this.queue[message.id].timeout)
-        clearTimeout(this.queue[message.id].timeout);
-      if (message.error) this.queue[message.id].promise[1](message.error);
-      else this.queue[message.id].promise[0](message.result);
-      delete this.queue[message.id];
     });
     this.socket.addEventListener("error", (error) => this.emit("error", error));
     this.socket.addEventListener("close", ({ code, reason }) => {
