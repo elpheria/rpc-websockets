@@ -376,6 +376,28 @@ describe("Server", function()
         })
     })
 
+    it("should emit disconnection for clients of a closed namespace", async function()
+    {
+        const server = await getInstance()
+        try
+        {
+            const connection = once(server, "connection")
+            await connect(server.wss.address().port, null, "/chat")
+            const [socket] = await connection
+
+            const disconnection = once(server, "disconnection")
+            server.closeNamespace("/chat")
+            const timeout = new Promise((resolve) => setTimeout(resolve, 500, []))
+            const [disconnected] = await Promise.race([disconnection, timeout])
+
+            expect(disconnected).to.equal(socket)
+        }
+        finally
+        {
+            await server.close()
+        }
+    })
+
     it(".closeNamespace", function(done)
     {
         getInstance().then((server) =>
