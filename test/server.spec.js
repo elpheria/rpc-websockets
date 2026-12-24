@@ -705,6 +705,25 @@ describe("Server", function()
                 })
             })
 
+            it("should respond with -32601 when calling an inherited object property", async function()
+            {
+                const ws = await connect(port, host)
+                try
+                {
+                    for (const method of ["constructor", "toString", "__proto__"])
+                    {
+                        const response = once(ws, "message")
+                        ws.send(JSON.stringify({ id: 1, jsonrpc: "2.0", method }))
+                        expect(JSON.parse((await response)[0]).error)
+                            .to.deep.equal({ code: -32601, message: "Method not found" })
+                    }
+                }
+                finally
+                {
+                    ws.close()
+                }
+            })
+
             it("should respond with -32600 when request data is null", function(done)
             {
                 connect(port, host).then(function(ws)

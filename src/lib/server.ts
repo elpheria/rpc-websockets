@@ -944,12 +944,12 @@ export class Server extends EventEmitter
     private _generateNamespace(name: string)
     {
         this.namespaces[name] = {
-            rpc_methods: {
+            rpc_methods: Object.assign(Object.create(null), {
                 __listMethods: {
                     fn: () => Object.keys(this.namespaces[name].rpc_methods),
                     protected: false,
                 },
-            },
+            }),
             clients: new Map(),
             events: Object.create(null),
         }
