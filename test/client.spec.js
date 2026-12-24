@@ -1316,6 +1316,30 @@ describe("Client", function()
             }, 1000)
         })
 
+        for (const max_reconnects of [1, 3])
+            it(`should make ${max_reconnects} reconnection attempt(s) before giving up`, async function()
+            {
+                let connections = 0
+                const server = require("node:net").createServer((socket) =>
+                {
+                    connections++
+                    socket.destroy()
+                }).listen(0, "127.0.0.1")
+                await once(server, "listening")
+
+                const client = new WebSocket(`ws://127.0.0.1:${server.address().port}`, {
+                    max_reconnects,
+                    reconnect_interval: 5,
+                })
+                await new Promise((resolve) => client.on("max_reconnects_reached", resolve))
+                server.close()
+
+                // the initial connection isn't a reconnection attempt
+                expect(connections).to.equal(1 + max_reconnects)
+                expect(client.getCurrentReconnects()).to.equal(max_reconnects)
+                expect(client.willReconnect()).to.equal(false)
+            })
+
         it("should not emit max_reconnects_reached when max_reconnects is 0", function(done)
         {
             const client = new WebSocket("ws://invalid:1234", {

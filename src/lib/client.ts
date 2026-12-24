@@ -631,17 +631,18 @@ export class CommonClient extends EventEmitter
             this.closing = false
             if (closing || code === 1000) return
 
-            this.current_reconnects++
-
             if (
                 this.reconnect &&
         (this.max_reconnects > this.current_reconnects ||
           this.max_reconnects === 0)
             )
+            {
+                this.current_reconnects++
                 this.reconnect_timer_id = setTimeout(
                     () => this._connect(address, options),
                     this.reconnect_interval
                 )
+            }
             else if (this.reconnect && this.max_reconnects > 0 &&
                 this.current_reconnects >= this.max_reconnects)
             {
