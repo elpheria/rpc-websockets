@@ -8,6 +8,7 @@
 const should = require("chai").should()
 const expect = require("chai").expect
 const { once } = require("node:events")
+const net = require("node:net")
 const WebSocket = require("ws")
 
 const WebSocketServer = require("../dist/index.cjs").Server
@@ -17,6 +18,42 @@ let rpc_id = 1
 
 describe("Server", function()
 {
+    it("should refuse a request target that url.parse() rejects and keep serving", async function()
+    {
+        const server = await getInstance()
+        try
+        {
+            const port = server.wss.address().port
+            const request = require("node:http").request({
+                port: port,
+                host: SERVER_HOST,
+                path: "http://[",
+                headers: {
+                    "Connection": "Upgrade",
+                    "Upgrade": "websocket",
+                    "Sec-WebSocket-Version": "13",
+                    "Sec-WebSocket-Key": "AAAAAAAAAAAAAAAAAAAAAA=="
+                }
+            })
+            request.end()
+
+            const [response, socket, head] = await once(request, "upgrade")
+            const data = head.length ? head : (await once(socket, "data"))[0]
+
+            expect(response.statusCode).to.equal(101)
+            expect(data[0]).to.equal(0x88)
+            expect(data.readUInt16BE(2)).to.equal(1008)
+            socket.destroy()
+
+            const ws = await connect(port, SERVER_HOST)
+            await disconnect(ws)
+        }
+        finally
+        {
+            await server.close()
+        }
+    })
+
     it("should store registered events without inheriting object properties", async function()
     {
         const server = await getInstance()
@@ -1506,6 +1543,172 @@ describe("Server", function()
                 })
             })
         })
+    })
+})
+
+describe("Server connection hardening", function()
+{
+    const HOST = "127.0.0.1"
+    let server
+    let port
+
+    beforeEach(async () =>
+    {
+        server = await getInstance(0, HOST)
+        port = server.wss.address().port
+    })
+    afterEach(() =>
+    {
+        for (const socket of server.wss.clients) socket.terminate()
+        return server.close()
+    })
+
+    const rpc = (id, method, params) => ({ jsonrpc: "2.0", id, method, params })
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+    /** Sends a raw upgrade request and resolves with the socket once it got a response */
+    async function upgrade(target)
+    {
+        const socket = net.connect(port, HOST)
+        socket.on("error", () => {})
+        socket.write([
+            `GET ${target} HTTP/1.1`,
+            `Host: ${HOST}`,
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            "Sec-WebSocket-Version: 13",
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+            "\r\n",
+        ].join("\r\n"))
+        await once(socket, "data")
+        return socket
+    }
+
+    it("should refuse a connection with an unparsable request url", async function()
+    {
+        const socket = await upgrade("http://[/")
+        await wait(20)
+        socket.destroy()
+
+        const ws = await connect(port, HOST)
+        ws.close()
+    })
+
+    it("should report protocol errors of a refused duplicate socket_id", async function()
+    {
+        const ws = await connect(port, HOST, "/", "?socket_id=taken")
+        const error = once(server, "socket-error")
+        const socket = await upgrade("/?socket_id=taken")
+
+        // reserved bits set
+        socket.write(Buffer.from([0xf1, 0x80, 0, 0, 0, 0]))
+
+        expect((await error)[1].code).to.equal("WS_ERR_UNEXPECTED_RSV_2_3")
+        socket.destroy()
+        ws.close()
+    })
+
+    it("should drop namespaces created by a client once it is gone", async function()
+    {
+        server.of("/kept")
+
+        for (const path of ["/random", "/kept"])
+        {
+            const ws = await connect(port, HOST, path)
+            const disconnection = once(server, "disconnection")
+            ws.close()
+            await disconnection
+        }
+
+        expect(Object.keys(server.namespaces)).to.deep.equal(["/kept"])
+    })
+
+    it("should keep a namespace that got a method while a client was connected", async function()
+    {
+        const ws = await connect(port, HOST, "/late")
+        server.register("status", () => "ready", "/late")
+        const disconnection = once(server, "disconnection")
+        ws.close()
+        await disconnection
+
+        const second = await connect(port, HOST, "/late")
+        const response = once(second, "message")
+        second.send(JSON.stringify(rpc(1, "status")))
+        expect(JSON.parse((await response)[0]).result).to.equal("ready")
+        second.close()
+    })
+
+    it("should not use the authentication of a later socket with the same id", async function()
+    {
+        let calls = 0
+        let release
+        server.setAuth(async () => true)
+        server.register("slow", () => new Promise((resolve) => { release = resolve }))
+        server.register("secret", () => ++calls).protected()
+        server.event("secretNews").protected()
+
+        const first = await connect(port, HOST, "/", "?socket_id=shared")
+        const disconnection = once(server, "disconnection")
+        first.send(JSON.stringify([
+            rpc(1, "slow"), rpc(2, "secret"), rpc(3, "rpc.on", ["secretNews"]),
+        ]))
+        while (!release) await wait(5)
+        first.terminate()
+        await disconnection
+
+        const second = await connect(port, HOST, "/", "?socket_id=shared")
+        const response = once(second, "message")
+        second.send(JSON.stringify(rpc(1, "rpc.login", {})))
+        expect(JSON.parse((await response)[0]).result).to.equal(true)
+
+        release()
+        await wait(20)
+        expect(calls).to.equal(0)
+        expect(server.namespaces["/"].events.secretNews.sockets).to.deep.equal([])
+        second.close()
+    })
+
+    it("should not subscribe a later socket with the same id", async function()
+    {
+        let release
+        server.register("slow", () => new Promise((resolve) => { release = resolve }))
+        server.event("news")
+
+        const first = await connect(port, HOST, "/", "?socket_id=shared")
+        const disconnection = once(server, "disconnection")
+        first.send(JSON.stringify([rpc(1, "slow"), rpc(2, "rpc.on", ["news"])]))
+        while (!release) await wait(5)
+        first.terminate()
+        await disconnection
+
+        const second = await connect(port, HOST, "/", "?socket_id=shared")
+        release()
+        await wait(20)
+        expect(server.namespaces["/"].events.news.sockets).to.deep.equal([])
+        second.close()
+    })
+
+    it("should not authenticate a later socket with the same id", async function()
+    {
+        let release
+        server.setAuth(() => new Promise((resolve) => { release = resolve }))
+        server.register("secret", () => "secret").protected()
+
+        const first = await connect(port, HOST, "/", "?socket_id=shared")
+        const disconnection = once(server, "disconnection")
+        first.send(JSON.stringify(rpc(1, "rpc.login", {})))
+        while (!release) await wait(5)
+        first.terminate()
+        await disconnection
+
+        const second = await connect(port, HOST, "/", "?socket_id=shared")
+        release(true)
+        await wait(20)
+
+        const response = once(second, "message")
+        second.send(JSON.stringify(rpc(2, "secret")))
+        expect(JSON.parse((await response)[0]).error.code).to.equal(-32605)
+        second.close()
     })
 })
 

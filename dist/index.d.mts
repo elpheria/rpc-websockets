@@ -255,6 +255,8 @@ interface IClientWebSocket extends NodeWebSocket {
 declare class Server extends EventEmitter {
     private namespaces;
     private dataPack;
+    /** Namespaces created only because a client connected to their path */
+    private implicitNamespaces;
     private clientCalls;
     wss: InstanceType<typeof WebSocketServer>;
     /**
@@ -424,11 +426,18 @@ declare class Server extends EventEmitter {
    * Runs a defined RPC method.
    * @private
    * @param {Object} message - a message received
-   * @param {Object} socket_id - user's socket id
+   * @param {Object} socket - ws socket instance the message was received on
    * @param {String} ns - namespaces identifier
    * @return {Object|undefined}
    */
     private _runMethod;
+    /**
+   * Makes sure a namespace exists and is kept without any connected clients.
+   * @private
+   * @param {String} name - namespaces identifier
+   * @return {undefined}
+   */
+    private _ensureNamespace;
     /**
    * Generate a new namespace store.
    * Also preregister some special namespace methods.

@@ -351,6 +351,50 @@ describe("Client malformed server messages", function()
         client.close()
     })
 
+    it("ignores non-string methods and non-scalar ids without an unhandled rejection", async function()
+    {
+        const rejections = []
+        const onRejection = (error) => rejections.push(error)
+        const listeners = process.listeners("unhandledRejection")
+        process.removeAllListeners("unhandledRejection")
+        process.on("unhandledRejection", onRejection)
+
+        try
+        {
+            const { client, receive, request } = createClient()
+            const pending = client.call("ping", [], 500)
+
+            receive({ method: { toString: () => "bogus" } })
+            receive({ jsonrpc: "2.0", result: "bogus", id: { toString: () => request().id } })
+            receive({ jsonrpc: "2.0", result: "bogus", id: null })
+            receive({ jsonrpc: "2.0", result: "pong", id: request().id })
+
+            expect(await pending).to.equal("pong")
+            expect(Object.keys(client.queue)).to.be.empty
+            await delay(0)
+            expect(rejections).to.deep.equal([])
+            client.close()
+        }
+        finally
+        {
+            process.off("unhandledRejection", onRejection)
+            for (const listener of listeners) process.on("unhandledRejection", listener)
+        }
+    })
+
+    it("forwards notification params that are objects with inherited names", async function()
+    {
+        const { client, receive } = createClient()
+        const received = []
+        client.on("ev", (...args) => received.push(args))
+
+        receive({ notification: "ev", params: { constructor: "x" } })
+        await delay(0)
+
+        expect(received).to.deep.equal([[{ constructor: "x" }]])
+        client.close()
+    })
+
     it("emits notifications without params with no arguments", function()
     {
         const { client, receive } = createClient()

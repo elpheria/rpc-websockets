@@ -547,12 +547,15 @@ export class CommonClient extends EventEmitter
                     })
                 }
 
+                if (typeof message.id !== "string" && typeof message.id !== "number")
+                    return
+
                 const pending = this.queue[message.id]
 
                 if (!pending)
                 {
                     // general JSON RPC 2.0 events
-                    if (message.method)
+                    if (typeof message.method === "string" && message.method)
                     {
                         // run as microtask so that pending queue messages are resolved first
                         return Promise.resolve().then(() =>

@@ -379,9 +379,11 @@ var CommonClient = class extends EventEmitter {
             this.emit.apply(this, args);
           });
         }
+        if (typeof message.id !== "string" && typeof message.id !== "number")
+          return;
         const pending = this.queue[message.id];
         if (!pending) {
-          if (message.method) {
+          if (typeof message.method === "string" && message.method) {
             return Promise.resolve().then(() => {
               this.emit(message.method, message?.params);
             });
@@ -432,6 +434,8 @@ var CommonClient = class extends EventEmitter {
 var Server = class extends EventEmitter {
   namespaces;
   dataPack;
+  /** Namespaces created only because a client connected to their path */
+  implicitNamespaces = /* @__PURE__ */ new Set();
   clientCalls = /* @__PURE__ */ new WeakMap();
   wss;
   /**
@@ -449,7 +453,14 @@ var Server = class extends EventEmitter {
     this.wss = new WebSocketServer(options);
     this.wss.on("listening", () => this.emit("listening"));
     this.wss.on("connection", (socket, request) => {
-      const u = url.parse(request.url, true);
+      socket.on("error", (error) => this.emit("socket-error", socket, error));
+      let u;
+      try {
+        u = url.parse(request.url, true);
+      } catch {
+        socket.close(1008, "invalid request url");
+        return;
+      }
       const ns = u.pathname;
       if (u.query.socket_id) socket._id = u.query.socket_id;
       else socket._id = randomUUID();
@@ -458,7 +469,6 @@ var Server = class extends EventEmitter {
         return;
       }
       socket["_authenticated"] = false;
-      socket.on("error", (error) => this.emit("socket-error", socket, error));
       const calls = /* @__PURE__ */ new Map();
       this.clientCalls.set(socket, calls);
       socket.on("close", () => {
@@ -471,9 +481,14 @@ var Server = class extends EventEmitter {
           const index = event.sockets.indexOf(socket._id);
           if (index >= 0) event.sockets.splice(index, 1);
         }
+        if (!namespace?.clients.size && this.implicitNamespaces.delete(ns))
+          delete this.namespaces[ns];
         this.emit("disconnection", socket);
       });
-      if (!this.namespaces[ns]) this._generateNamespace(ns);
+      if (!this.namespaces[ns]) {
+        this._generateNamespace(ns);
+        this.implicitNamespaces.add(ns);
+      }
       this.namespaces[ns].clients.set(socket._id, socket);
       this.emit("connection", socket, request);
       this._handleRPC(socket, ns);
@@ -490,7 +505,7 @@ var Server = class extends EventEmitter {
   * @return {Object} - returns an IMethod object
   */
   register(name, fn, ns = "/") {
-    if (!this.namespaces[ns]) this._generateNamespace(ns);
+    this._ensureNamespace(ns);
     this.namespaces[ns].rpc_methods[name] = {
       fn,
       protected: false
@@ -614,6 +629,7 @@ var Server = class extends EventEmitter {
       delete namespace.events;
       for (const socket of namespace.clients.values()) socket.close();
       delete this.namespaces[ns];
+      this.implicitNamespaces.delete(ns);
     }
   }
   /**
@@ -625,12 +641,9 @@ var Server = class extends EventEmitter {
   * @return {Object} - returns an IEvent object
   */
   event(name, ns = "/") {
-    if (!this.namespaces[ns]) this._generateNamespace(ns);
-    else {
-      const index = this.namespaces[ns].events[name];
-      if (index !== void 0)
-        throw new Error(`Already registered event ${ns}${name}`);
-    }
+    this._ensureNamespace(ns);
+    if (this.namespaces[ns].events[name] !== void 0)
+      throw new Error(`Already registered event ${ns}${name}`);
     this.namespaces[ns].events[name] = {
       sockets: [],
       protected: false
@@ -662,7 +675,7 @@ var Server = class extends EventEmitter {
   * @return {Object} - namespace object
   */
   of(name) {
-    if (!this.namespaces[name]) this._generateNamespace(name);
+    this._ensureNamespace(name);
     const self = this;
     return {
       // self.register convenience method
@@ -825,7 +838,7 @@ var Server = class extends EventEmitter {
           const responses = [];
           for (const message of parsedData) {
             if (this._handleClientResponse(socket, message)) continue;
-            const response2 = await this._runMethod(message, socket._id, ns);
+            const response2 = await this._runMethod(message, socket, ns);
             if (!response2) continue;
             responses.push(response2);
           }
@@ -833,7 +846,7 @@ var Server = class extends EventEmitter {
           return socket.send(this.dataPack.encode(responses));
         }
         if (this._handleClientResponse(socket, parsedData)) return;
-        const response = await this._runMethod(parsedData, socket._id, ns);
+        const response = await this._runMethod(parsedData, socket, ns);
         if (!response) return;
         return socket.send(this.dataPack.encode(response));
       } catch {
@@ -856,11 +869,12 @@ var Server = class extends EventEmitter {
   * Runs a defined RPC method.
   * @private
   * @param {Object} message - a message received
-  * @param {Object} socket_id - user's socket id
+  * @param {Object} socket - ws socket instance the message was received on
   * @param {String} ns - namespaces identifier
   * @return {Object|undefined}
   */
-  async _runMethod(message, socket_id, ns = "/") {
+  async _runMethod(message, socket, ns = "/") {
+    const socket_id = socket._id;
     if (typeof message !== "object" || message === null)
       return {
         jsonrpc: "2.0",
@@ -886,6 +900,7 @@ var Server = class extends EventEmitter {
         id: message.id || null
       };
     if (message.method === "rpc.on" || message.method === "rpc.off") {
+      if (this.namespaces[ns]?.clients.get(socket_id) !== socket) return;
       if (message.params === void 0)
         return {
           jsonrpc: "2.0",
@@ -914,7 +929,7 @@ var Server = class extends EventEmitter {
           results[name] = "provided event invalid";
           continue;
         }
-        if (namespace.events[event_names[index]].protected === true && namespace.clients.get(socket_id)["_authenticated"] === false) {
+        if (namespace.events[event_names[index]].protected === true && socket["_authenticated"] === false) {
           return {
             jsonrpc: "2.0",
             error: createError(-32606),
@@ -969,7 +984,7 @@ var Server = class extends EventEmitter {
         id: message.id || null
       };
     }
-    if (this.namespaces[ns].rpc_methods[message.method].protected === true && this.namespaces[ns].clients.get(socket_id)["_authenticated"] === false) {
+    if (this.namespaces[ns].rpc_methods[message.method].protected === true && socket["_authenticated"] === false) {
       return {
         jsonrpc: "2.0",
         error: createError(-32605),
@@ -1001,18 +1016,23 @@ var Server = class extends EventEmitter {
       };
     }
     if (!message.id) return;
-    if (message.method === "rpc.login" && response === true) {
-      const s = this.namespaces[ns].clients.get(socket_id);
-      if (s) {
-        s["_authenticated"] = true;
-        this.namespaces[ns].clients.set(socket_id, s);
-      }
-    }
+    if (message.method === "rpc.login" && response === true)
+      socket["_authenticated"] = true;
     return {
       jsonrpc: "2.0",
       result: response,
       id: message.id
     };
+  }
+  /**
+  * Makes sure a namespace exists and is kept without any connected clients.
+  * @private
+  * @param {String} name - namespaces identifier
+  * @return {undefined}
+  */
+  _ensureNamespace(name) {
+    if (!this.namespaces[name]) this._generateNamespace(name);
+    this.implicitNamespaces.delete(name);
   }
   /**
   * Generate a new namespace store.

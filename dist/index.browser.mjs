@@ -425,9 +425,11 @@ var CommonClient = class extends EventEmitter {
             this.emit.apply(this, args);
           });
         }
+        if (typeof message.id !== "string" && typeof message.id !== "number")
+          return;
         const pending = this.queue[message.id];
         if (!pending) {
-          if (message.method) {
+          if (typeof message.method === "string" && message.method) {
             return Promise.resolve().then(() => {
               this.emit(message.method, message?.params);
             });

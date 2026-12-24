@@ -75,6 +75,8 @@ export class Server extends EventEmitter
 {
     private namespaces: INamespace
     private dataPack: DataPack<object, WebSocketData>
+    /** Namespaces created only because a client connected to their path */
+    private implicitNamespaces = new Set<string>()
     private clientCalls = new WeakMap<IClientWebSocket, Map<string, IPendingClientCall>>()
     wss: InstanceType<typeof WebSocketServer>
 
@@ -114,7 +116,20 @@ export class Server extends EventEmitter
 
         this.wss.on("connection", (socket: IClientWebSocket, request) =>
         {
-            const u = url.parse(request.url, true)
+            // propagate socket errors, also for connections that get refused below
+            socket.on("error", (error) => this.emit("socket-error", socket, error))
+
+            let u: url.UrlWithParsedQuery
+            try
+            {
+                u = url.parse(request.url, true)
+            }
+            catch
+            {
+                socket.close(1008, "invalid request url")
+                return
+            }
+
             const ns = u.pathname
 
             if (u.query.socket_id) socket._id = u.query.socket_id as string
@@ -129,9 +144,6 @@ export class Server extends EventEmitter
 
             // unauthenticated by default
             socket["_authenticated"] = false
-
-            // propagate socket errors
-            socket.on("error", (error) => this.emit("socket-error", socket, error))
 
             const calls = new Map<string, IPendingClientCall>()
             this.clientCalls.set(socket, calls)
@@ -153,10 +165,18 @@ export class Server extends EventEmitter
                     if (index >= 0) event.sockets.splice(index, 1)
                 }
 
+                // don't keep a namespace that only existed for its clients
+                if (!namespace?.clients.size && this.implicitNamespaces.delete(ns))
+                    delete this.namespaces[ns]
+
                 this.emit("disconnection", socket)
             })
 
-            if (!this.namespaces[ns]) this._generateNamespace(ns)
+            if (!this.namespaces[ns])
+            {
+                this._generateNamespace(ns)
+                this.implicitNamespaces.add(ns)
+            }
 
             // store socket and method
             this.namespaces[ns].clients.set(socket._id, socket)
@@ -183,7 +203,7 @@ export class Server extends EventEmitter
         ns = "/"
     )
     {
-        if (!this.namespaces[ns]) this._generateNamespace(ns)
+        this._ensureNamespace(ns)
 
         this.namespaces[ns].rpc_methods[name] = {
             fn: fn,
@@ -353,6 +373,7 @@ export class Server extends EventEmitter
             for (const socket of namespace.clients.values()) socket.close()
 
             delete this.namespaces[ns]
+            this.implicitNamespaces.delete(ns)
         }
     }
 
@@ -366,14 +387,10 @@ export class Server extends EventEmitter
    */
     event(name: string, ns = "/"): IEvent
     {
-        if (!this.namespaces[ns]) this._generateNamespace(ns)
-        else
-        {
-            const index = this.namespaces[ns].events[name]
+        this._ensureNamespace(ns)
 
-            if (index !== undefined)
-                throw new Error(`Already registered event ${ns}${name}`)
-        }
+        if (this.namespaces[ns].events[name] !== undefined)
+            throw new Error(`Already registered event ${ns}${name}`)
 
         this.namespaces[ns].events[name] = {
             sockets: [],
@@ -417,7 +434,7 @@ export class Server extends EventEmitter
    */
     of(name: string)
     {
-        if (!this.namespaces[name]) this._generateNamespace(name)
+        this._ensureNamespace(name)
 
         const self = this
 
@@ -637,7 +654,7 @@ export class Server extends EventEmitter
                     {
                         if (this._handleClientResponse(socket, message)) continue
 
-                        const response = await this._runMethod(message, socket._id, ns)
+                        const response = await this._runMethod(message, socket, ns)
 
                         if (!response) continue
 
@@ -651,7 +668,7 @@ export class Server extends EventEmitter
 
                 if (this._handleClientResponse(socket, parsedData)) return
 
-                const response = await this._runMethod(parsedData, socket._id, ns)
+                const response = await this._runMethod(parsedData, socket, ns)
 
                 if (!response) return
 
@@ -683,12 +700,14 @@ export class Server extends EventEmitter
    * Runs a defined RPC method.
    * @private
    * @param {Object} message - a message received
-   * @param {Object} socket_id - user's socket id
+   * @param {Object} socket - ws socket instance the message was received on
    * @param {String} ns - namespaces identifier
    * @return {Object|undefined}
    */
-    private async _runMethod(message: any, socket_id: string, ns = "/")
+    private async _runMethod(message: any, socket: IClientWebSocket, ns = "/")
     {
+        const socket_id = socket._id
+
         if (typeof message !== "object" || message === null)
             return {
                 jsonrpc: "2.0",
@@ -719,6 +738,9 @@ export class Server extends EventEmitter
 
         if (message.method === "rpc.on" || message.method === "rpc.off")
         {
+            // the socket is gone and its id may already belong to another client
+            if (this.namespaces[ns]?.clients.get(socket_id) !== socket) return
+
             if (message.params === undefined)
                 return {
                     jsonrpc: "2.0",
@@ -761,7 +783,7 @@ export class Server extends EventEmitter
                 // reject request if event is protected and if client is not authenticated
                 if (
                     namespace.events[event_names[index]].protected === true &&
-          namespace.clients.get(socket_id)["_authenticated"] === false
+          socket["_authenticated"] === false
                 )
                 {
                     return {
@@ -842,7 +864,7 @@ export class Server extends EventEmitter
         // reject request if method is protected and if client is not authenticated
         if (
             this.namespaces[ns].rpc_methods[message.method].protected === true &&
-      this.namespaces[ns].clients.get(socket_id)["_authenticated"] === false
+      socket["_authenticated"] === false
         )
         {
             return {
@@ -887,20 +909,26 @@ export class Server extends EventEmitter
 
         // if login middleware returned true, set connection as authenticated
         if (message.method === "rpc.login" && response === true)
-        {
-            const s = this.namespaces[ns].clients.get(socket_id)
-            if (s)
-            {
-                s["_authenticated"] = true
-                this.namespaces[ns].clients.set(socket_id, s)
-            }
-        }
+            socket["_authenticated"] = true
 
         return {
             jsonrpc: "2.0",
             result: response,
             id: message.id,
         }
+    }
+
+    /**
+   * Makes sure a namespace exists and is kept without any connected clients.
+   * @private
+   * @param {String} name - namespaces identifier
+   * @return {undefined}
+   */
+    private _ensureNamespace(name: string)
+    {
+        if (!this.namespaces[name]) this._generateNamespace(name)
+
+        this.implicitNamespaces.delete(name)
     }
 
     /**
