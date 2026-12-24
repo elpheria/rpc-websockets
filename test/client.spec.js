@@ -756,6 +756,33 @@ describe("Client", function()
             })
         })
 
+        it("should reject pending calls when the connection closes", async function()
+        {
+            const server = await runServer()
+            const client = new WebSocket(`ws://${SERVER_HOST}:${server.wss.address().port}`, {
+                reconnect: false,
+            })
+
+            try
+            {
+                server.register("never", () => new Promise(() => {}))
+                await new Promise((resolve) => client.on("open", resolve))
+
+                const calls = [client.call("never"), client.call("never", [], 5000)]
+                    .map((call) => call.then(() => null, (error) => error.message))
+                await client.call("__listMethods")
+                for (const socket of server.wss.clients) socket.terminate()
+
+                expect(await Promise.race([Promise.all(calls), delay(500)]))
+                    .to.deep.equal(["socket closed", "socket closed"])
+            }
+            finally
+            {
+                client.close()
+                await server.close()
+            }
+        })
+
         it("should call a protected RPC method and receive an error", function(done)
         {
             const client = new WebSocket("ws://" + host + ":" + port)

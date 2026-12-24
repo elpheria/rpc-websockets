@@ -617,6 +617,16 @@ export class CommonClient extends EventEmitter
             this.ready = false
             this.socket = undefined
 
+            // replies can only arrive on the connection the calls were sent on
+            const pending_calls = Object.values(this.queue)
+            this.queue = {}
+
+            for (const pending of pending_calls)
+            {
+                clearTimeout(pending.timeout)
+                pending.promise[1](new Error("socket closed"))
+            }
+
             const closing = this.closing
             this.closing = false
             if (closing || code === 1000) return
