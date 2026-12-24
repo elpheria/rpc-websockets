@@ -234,11 +234,14 @@ var CommonClient = class extends EventEmitter {
   * @throws {Error}
   */
   async subscribe(event) {
-    if (typeof event === "string") event = [event];
-    const result = await this.call("rpc.on", event);
-    if (typeof event === "string" && result[event] !== "ok")
+    const result = await this.call(
+      "rpc.on",
+      typeof event === "string" ? [event] : event
+    );
+    const status = typeof event === "string" ? result[event] : "ok";
+    if (status !== "ok")
       throw new Error(
-        "Failed subscribing to an event '" + event + "' with: " + result[event]
+        "Failed subscribing to an event '" + event + "' with: " + status
       );
     return result;
   }
@@ -250,10 +253,15 @@ var CommonClient = class extends EventEmitter {
   * @throws {Error}
   */
   async unsubscribe(event) {
-    if (typeof event === "string") event = [event];
-    const result = await this.call("rpc.off", event);
-    if (typeof event === "string" && result[event] !== "ok")
-      throw new Error("Failed unsubscribing from an event with: " + result);
+    const result = await this.call(
+      "rpc.off",
+      typeof event === "string" ? [event] : event
+    );
+    const status = typeof event === "string" ? result[event] : "ok";
+    if (status !== "ok")
+      throw new Error(
+        "Failed unsubscribing from an event '" + event + "' with: " + status
+      );
     return result;
   }
   /**
@@ -416,16 +424,22 @@ var CommonClient = class extends EventEmitter {
         setTimeout(() => this.emit("close", code, reason), 0);
       this.ready = false;
       this.socket = void 0;
+      const pending_calls = Object.values(this.queue);
+      this.queue = {};
+      for (const pending of pending_calls) {
+        clearTimeout(pending.timeout);
+        pending.promise[1](new Error("socket closed"));
+      }
       const closing = this.closing;
       this.closing = false;
       if (closing || code === 1e3) return;
-      this.current_reconnects++;
-      if (this.reconnect && (this.max_reconnects > this.current_reconnects || this.max_reconnects === 0))
+      if (this.reconnect && (this.max_reconnects > this.current_reconnects || this.max_reconnects === 0)) {
+        this.current_reconnects++;
         this.reconnect_timer_id = setTimeout(
           () => this._connect(address, options),
           this.reconnect_interval
         );
-      else if (this.reconnect && this.max_reconnects > 0 && this.current_reconnects >= this.max_reconnects) {
+      } else if (this.reconnect && this.max_reconnects > 0 && this.current_reconnects >= this.max_reconnects) {
         setTimeout(() => this.emit("max_reconnects_reached", code, reason), 1);
       }
     });
@@ -475,11 +489,12 @@ var Server = class extends EventEmitter {
         for (const pending of calls.values())
           pending.reject(new Error("socket closed"));
         const namespace = this.namespaces[ns];
-        if (namespace?.clients.get(socket._id) !== socket) return;
-        namespace.clients.delete(socket._id);
-        for (const event of Object.values(namespace.events)) {
-          const index = event.sockets.indexOf(socket._id);
-          if (index >= 0) event.sockets.splice(index, 1);
+        if (namespace?.clients.get(socket._id) === socket) {
+          namespace.clients.delete(socket._id);
+          for (const event of Object.values(namespace.events)) {
+            const index = event.sockets.indexOf(socket._id);
+            if (index >= 0) event.sockets.splice(index, 1);
+          }
         }
         if (!namespace?.clients.size && this.implicitNamespaces.delete(ns))
           delete this.namespaces[ns];
@@ -1043,12 +1058,12 @@ var Server = class extends EventEmitter {
   */
   _generateNamespace(name) {
     this.namespaces[name] = {
-      rpc_methods: {
+      rpc_methods: Object.assign(/* @__PURE__ */ Object.create(null), {
         __listMethods: {
           fn: () => Object.keys(this.namespaces[name].rpc_methods),
           protected: false
         }
-      },
+      }),
       clients: /* @__PURE__ */ new Map(),
       events: /* @__PURE__ */ Object.create(null)
     };
