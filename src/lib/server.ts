@@ -404,7 +404,12 @@ export class Server extends EventEmitter
         this.on(name, (...params) =>
         {
             // flatten an object if no spreading is wanted
-            if (params.length === 1 && params[0] instanceof Object)
+            // (objects with a toJSON method may be encoded as a primitive, e.g. a Date)
+            if (
+                params.length === 1 &&
+                params[0] instanceof Object &&
+                typeof params[0].toJSON !== "function"
+            )
                 params = params[0]
 
             for (const socket_id of this.namespaces[ns].events[name].sockets)
