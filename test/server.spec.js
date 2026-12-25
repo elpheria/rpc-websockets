@@ -871,6 +871,33 @@ describe("Server", function()
             })
         })
 
+        describe("# falsy request ids", function()
+        {
+            for (const id of [0, ""])
+                it(`should reply to requests with id ${JSON.stringify(id)}`, async function()
+                {
+                    const ws = await connect(port, host)
+                    try
+                    {
+                        const response = once(ws, "message")
+                        ws.send(JSON.stringify([
+                            { id, jsonrpc: "2.0", method: "greet", params: ["Joe"] },
+                            { id, jsonrpc: "2.0", method: "throwsJsError" },
+                            { id, jsonrpc: "2.0", method: "missing" },
+                            { id: 1, jsonrpc: "2.0", method: "greet", params: ["Joe"] },
+                        ]))
+                        const messages = JSON.parse((await response)[0])
+
+                        expect(messages.map((message) => message.id)).to.deep.equal([id, id, id, 1])
+                        expect(messages[0].result).to.equal("Hello, Joe!")
+                    }
+                    finally
+                    {
+                        ws.close()
+                    }
+                })
+        })
+
         describe("# batch rpc request", function()
         {
             it("should return a valid response", function(done)
