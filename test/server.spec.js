@@ -444,6 +444,21 @@ describe("Server", function()
         })
     })
 
+    it(".close should disconnect clients of all namespaces", async function()
+    {
+        const server = await getInstance()
+        const { port } = server.wss.address()
+        const clients = [await connect(port), await connect(port, null, "/chat")]
+        const closed = Promise.all(clients.map((client) => once(client, "close")))
+
+        await server.close()
+
+        const timeout = new Promise((resolve) => setTimeout(resolve, 500, "still connected"))
+        const result = await Promise.race([closed.then(() => "closed"), timeout])
+        for (const client of clients) client.terminate()
+        expect(result).to.equal("closed")
+    })
+
     describe("WebSocket API", function()
     {
         let server = null
